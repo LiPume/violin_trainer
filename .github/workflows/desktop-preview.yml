@@ -1,0 +1,25 @@
+name: Desktop preview
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/desktop-preview.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'LiPume/violin_trainer' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node --test desktop/test.cjs && bash desktop/package.sh
+      - name: Publish tested archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd build/desktop
+          shasum -c SHA256SUMS.txt
+          gh release create desktop-v0.1.0 --prerelease --target "$GITHUB_SHA" --title "弦音 · 电脑试用版 0.1.0" --notes "推荐先下载 Offline，完整解压并打开 index.html。Mac 通用版仅作测试，要求 macOS 13 或以上，未使用 Developer ID 签名或公证，可能被系统拦截。请校对识谱草稿后再练习。两个压缩包都不含私人曲谱或录音。" Xianyin-*.zip SHA256SUMS.txt
