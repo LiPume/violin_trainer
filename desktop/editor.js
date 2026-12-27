@@ -4,6 +4,12 @@ const pages=[], historyStack=[];
 let page, rowIndex=0, index=0, adding=false, zoom=1, timer, db;
 const row=()=>page.rows[rowIndex], current=()=>row().notes[index];
 const piecePages=()=>pages.filter(p=>p.piece===page.piece);
+function pageStart(pg){
+  if(pg.digital)return pg.firstBar||1;
+  const group=pages.filter(p=>p.piece===pg.piece);
+  return (group[0].firstBar||1)+group.slice(0,group.indexOf(pg)).reduce((sum,p)=>
+    sum+p.rows.reduce((t,r)=>t+Score.measures(p,r).length,0),0);
+}
 function toast(msg){
   $("toast").textContent=msg;$("toast").hidden=false;
   clearTimeout(timer);timer=setTimeout(()=>$("toast").hidden=true,3500);
@@ -59,7 +65,7 @@ function openPage(p,i=0){
       const btn=button(j+1,()=>openPage(a),a===p);
       btn.title=a.name;buttons.append(btn);
     });
-    group.append(title,buttons);$("library").append(group);
+    title.onclick=()=>openPage(pages.find(a=>a.piece===name));group.append(title,buttons);$("library").append(group);
   }
   if(!p)return;
   $("image").src=p.src;
@@ -93,11 +99,11 @@ function showSource(){
     $("spots").append(marker);
   }
 }
-function engrave(target,r,click){
+function engrave(target,r,click,pg=page){
   target.replaceChildren();
   if(!r.notes.length){target.textContent="本行没有识别到音符，可以在原谱上补音。";return}
   target.style.minWidth=Math.max(720,r.notes.length*27+155)+"px";
-  ABCJS.renderAbc(target,Score.abc(page,r),{
+  ABCJS.renderAbc(target,Score.abc(pg,r),{
     responsive:"resize",add_classes:true,stretchlast:true,
     paddingtop:10,paddingbottom:10,paddingleft:4,paddingright:4,
     staffwidth:Math.max(740,r.notes.length*28+150),foregroundColor:"#182d49",
@@ -126,7 +132,7 @@ function draw(){
   $("undo").disabled=!historyStack.length;
   $("done").textContent=r.done?"已校对 ✓":"标为已校对";$("done").classList.toggle("verified",!!r.done);
   const ms=Score.measures(page,r),bad=ms.map((m,i)=>m.ok?0:i+1).filter(Boolean);
-  $("check").textContent=bad.length?"第 "+bad.join("、")+" 小节拍数待核":r.done?"已校对":r.sample?"已核对音高与时值":"拍数吻合，音高待核";
+  $("check").textContent=bad.length?"第 "+bad.join("、")+" 小节拍数待核":r.done?"已校对":page.personal?"个人练习谱 · 请对照原谱校对":r.sample?"已核对音高与时值":"拍数吻合，音高待核";
   $("check").classList.toggle("good",!bad.length);
   showSource();
   engrave($("score"),r,select);
@@ -240,8 +246,8 @@ function download(list,label){
   a.href=URL.createObjectURL(new Blob([xml],{type:"application/vnd.recordare.musicxml+xml"}));
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);$("download").close();
 }
-$("rowXML").onclick=()=>download([{...page,firstBar:(page.firstBar||1)+page.rows.slice(0,rowIndex).reduce((t,r)=>t+Score.measures(page,r).length,0),rows:[row()]}],"第"+(rowIndex+1)+"行");
-$("pageXML").onclick=()=>download([page],"第"+(piecePages().indexOf(page)+1)+"页");
+$("rowXML").onclick=()=>download([{...page,firstBar:pageStart(page)+page.rows.slice(0,rowIndex).reduce((t,r)=>t+Score.measures(page,r).length,0),rows:[row()]}],"第"+(rowIndex+1)+"行");
+$("pageXML").onclick=()=>download([{...page,firstBar:pageStart(page)}],"第"+(piecePages().indexOf(page)+1)+"页");
 $("pieceXML").onclick=()=>download(piecePages(),"全曲");
 $("remove").onclick=()=>{
   if(page.builtin||!confirm("从乐谱夹移除这一页和它的校对记录？原图文件会保留。"))return;

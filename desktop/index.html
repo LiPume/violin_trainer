@@ -51,7 +51,7 @@
 <dialog id="download"><h2>导出 MusicXML</h2><p id="progress"></p><p>草稿仅保留音符、时值与小节等基本信息。请核对临时记号、休止、连音和拍号。</p><div class="buttons"><button id="cancel">取消</button><button id="rowXML">本行</button><button id="pageXML">本页</button><button class="primary" id="pieceXML">整首</button></div></dialog>
 <dialog id="studio">
   <div class="practiceHead">
-    <div class="label"><h2 id="studioName">个人练习</h2><button class="push" id="exitStudio">返回</button></div>
+    <div class="label"><h2 id="studioName">个人练习</h2><button id="toggleOriginal">看原谱</button><button id="pickBars">选小节</button><button class="push" id="exitStudio">返回</button></div>
     <div class="buttons">
       <select id="scope" aria-label="练习范围"><option value="row">当前行</option><option value="page">本页</option><option value="all">整首</option><option value="focus" hidden>偏差段</option></select>
       <label>A4 <input type="number" id="reference" value="442" min="400" max="480"> Hz</label>
@@ -65,11 +65,18 @@
       <button id="repeat">循环偏差段</button><button id="again">慢练这段</button><button id="discard" class="danger">删除录音</button>
     </div>
   </div>
-  <div id="practiceScore"></div>
+  <div id="originalScore" hidden></div><div id="practiceScore"></div>
 </dialog>
+<dialog id="range"><form id="rangeForm">
+<h2>选择练习小节</h2><p id="availableBars"></p>
+<label>从 <input type="number" step="1" required id="barFrom"></label>
+<label>到 <input type="number" step="1" required id="barTo"></label>
+<div class="buttons" id="shortcuts"></div>
+<div class="buttons"><button type="button" id="backToScore">取消</button><button class="primary push">练这段</button></div>
+</form></dialog>
 <dialog id="journal"><h2>练习日历</h2><input type="date" id="practiceDate"><div id="sessions"></div>
 <textarea id="memo" placeholder="今天练了什么？下次想改进什么？"></textarea>
-<div class="buttons"><button id="clearDay">清空当天</button><button id="saveDay" class="push primary">保存并返回</button></div></dialog>
+<div class="buttons"><button id="exportStats">导出练习数据</button><button id="clearDay">清空当天</button><button id="saveDay" class="push primary">保存并返回</button></div></dialog>
 <div role="status" id="toast" hidden></div>
 </body>
 </html>

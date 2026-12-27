@@ -2,7 +2,7 @@
 # Produce two shareable archives from a clean allowlist. Never copy desktop/work.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=0.2.0
+version=0.2.1
 out="$PWD/build/desktop"
 mkdir -p "$out"
 d=$(mktemp -d)

@@ -118,7 +118,7 @@ $("scale").onclick=()=>{
     if(rec&&rec.state==="recording")rec.stop();
     rec=null;stream?.getTracks().forEach(t=>t.stop());stream=null;
     $("mic").textContent=tools?"开始调音":"开始录音";
-    $("scope").disabled=$("loadTake").disabled=$("reference").disabled=false;
+    $("pickBars").disabled=$("scope").disabled=$("loadTake").disabled=$("reference").disabled=false;
   }
   function clearPlayer(){
     playToken++;player.pause();loop=null;player.removeAttribute("src");
@@ -127,41 +127,113 @@ $("scale").onclick=()=>{
     $("repeat").onclick=$("again").onclick=null;
   }
   const signature=()=>JSON.stringify([a4(),targets.map(n=>[n.key,n.beat,n.bar,n.length])]);
+function allRows(){
+    const list=[];
+    for(const pg of piecePages())for(const r of pg.rows){
+      const ms=Score.measures(pg,r);
+      list.push({pg,r,ms});
+    }
+    let bar=piecePages()[0].firstBar||1;
+    for(const entry of list){entry.start=bar;bar+=entry.ms.length;entry.end=bar-1}
+    return list;
+  }
+  function choose(start,end,label){
+    session++;focusRows={start,end};
+    $("scope").lastElementChild.hidden=false;
+    $("scope").lastElementChild.textContent=label+" "+start+"–"+end;
+    $("scope").value="focus";render();studio.scrollTop=0;
+  }
+  $("pickBars").onclick=()=>{
+    const list=allRows(),lo=list[0].start,hi=list.at(-1).end;
+    $("availableBars").textContent=page.piece+" · 第 "+lo+"–"+hi+" 小节";
+    for(const input of [$("barFrom"),$("barTo")]){input.min=lo;input.max=hi;input.setCustomValidity("")}
+    $("barFrom").value=fromBar;$("barTo").value=fromBar+barSources.length-1;
+    $("shortcuts").replaceChildren();
+    for(const [a,b] of piecePages()[0].ranges||[]){
+      if(a<lo||b>hi)continue;
+      const item=button(a+"–"+b+" 小节",()=>{$("range").close();choose(a,b,"选段")});
+      item.type="button";$("shortcuts").append(item);
+    }
+    $("range").showModal();
+  };
+  $("backToScore").onclick=()=>$("range").close();
+  $("rangeForm").oninput=()=>$("barTo").setCustomValidity("");
+  $("rangeForm").onsubmit=e=>{
+    e.preventDefault();
+    const a=+$("barFrom").value,b=+$("barTo").value;
+    if(a>b){$("barTo").setCustomValidity("结束小节不能早于起始小节");$("barTo").reportValidity();return}
+    $("range").close();choose(a,b,"选段");
+  };
+  function showOriginal(active){
+    $("originalScore").hidden=!active;$("practiceScore").hidden=active;
+    $("toggleOriginal").textContent=active?"看电子谱":"看原谱";
+  }
+  $("toggleOriginal").onclick=()=>{showOriginal($("originalScore").hidden);studio.scrollTop=0};
+  function drawRange(){
+    const area=$("originalScore");area.replaceChildren();
+    const list=allRows(),scope=$("scope").value;
+    const selected=list.filter(o=>focusRows?o.start<=focusRows.end&&o.end>=focusRows.start:
+      scope==="all"||o.pg===page&&(scope==="page"||o.r===row()));
+    fromBar=focusRows?.start??selected[0].start;
+    const rows=[];
+    for(const {pg,r,ms,start,end} of selected){
+      const lo=Math.max(start,fromBar),hi=Math.min(end,focusRows?.end??end);
+      const sliced=ms.slice(lo-start,hi-start+1);
+      const key=sliced[0].key,meter=sliced[0].num+"/"+sliced[0].den;
+      const nr={key,meter,notes:sliced.flatMap((m,j)=>m.items.map(({n},i)=>({...n,cut:j>0&&i===0})))};
+      rows.push(nr);barSources.push(...sliced);
+      const wrap=document.createElement("section"),music=document.createElement("div"),label=document.createElement("strong");
+      label.textContent="第 "+lo+(hi===lo?"":"–"+hi)+" 小节";
+      wrap.append(label,music);$("practiceScore").append(wrap);
+      engrave(music,nr,null,pg);music.style.minWidth="0";
+      glyphs.push(...music.querySelectorAll("g.abcjs-note,g.abcjs-rest"));
+      if(!pg.digital&&pg.src){
+        const section=document.createElement("section"),box=document.createElement("div"),img=new Image(),tag=document.createElement("strong");
+        const b=sourceBox(pg,r);
+        tag.textContent="原谱 "+start+"–"+end+" 小节"+(start!==lo||end!==hi?"　练习 "+lo+"–"+hi:"");
+        Object.assign(box.style,{aspectRatio:b.w+"/"+b.h,overflow:"hidden",position:"relative",maxWidth:"1280px",margin:"auto",background:"#fff"});
+        Object.assign(img.style,{position:"absolute",maxWidth:"none",width:100*pg.w/b.w+"%",left:-100*b.x/b.w+"%",top:-100*b.y/b.h+"%"});
+        img.alt=tag.textContent;img.src=pg.src;box.append(img);section.append(tag,box);area.append(section);
+      }
+    }
+    $("toggleOriginal").hidden=area.children.length!==rows.length;
+    if($("toggleOriginal").hidden)showOriginal(false);
+    targets=Practice.plan({...page,firstBar:fromBar},rows);
+  }
+  $("exportStats").onclick=()=>{
+    try{
+      const sessions=[];
+      for(const k of Object.keys(localStorage).filter(k=>/^practice-\d{4}-\d\d-\d\d$/.test(k)).sort()){
+        sessions.push(...(logDay(k.slice(9)).stats||[]));
+      }
+      if(!sessions.length){$("sessions").textContent="暂无可导出的数据，请先完成一次录音复盘";return}
+      const payload=JSON.stringify({format:"xianyin.practice.1",sessions},null,2);
+      const native=window.webkit?.messageHandlers?.saveScore;
+      const name="Xianyin-"+now()+".json";
+      if(native){native.postMessage({name,stats:payload});return}
+      const a=document.createElement("a");a.download=name;a.href=URL.createObjectURL(new Blob([payload],{type:"application/json"}));
+      a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+    }catch{$("sessions").textContent="未能读取本机练习数据"}
+  };
+
   function render(check=true){
     $("recentTake").hidden=true;clearPlayer();glyphs=[];targets=[];
     $("practiceScore").replaceChildren();
     if(tools){feedback.textContent="请拉一个长音";return}
     barSources=[];
-    const pgs=$("scope").value==="all"?piecePages():[page];
-    fromBar=focusRows?.start||page.firstBar||1;
-    if($("scope").value==="row")for(const r of page.rows.slice(0,rowIndex))fromBar+=Score.measures(page,r).length;
-    let bar=fromBar,beat=0;
-    for(const pg of pgs){
-      const rows=focusRows?.rows||($("scope").value==="row"?[row()]:pg.rows);
-      const ns=Practice.plan({...pg,firstBar:bar},rows);
-      for(const n of ns){n.slots=n.slots.map(i=>i+glyphs.length);n.beat+=beat;targets.push(n)}
-      for(const r of rows){
-        const wrap=document.createElement("section"),music=document.createElement("div");
-        const ms=Score.measures(pg,r);
-        for(const m of ms)barSources.push({key:m.key,meter:m.num+"/"+m.den,notes:m.items.map(({n},i)=>({...n,cut:false}))});
-        const label=document.createElement("strong");label.textContent="第 "+bar+" 小节";
-        bar+=ms.length;beat+=ms.flatMap(m=>m.items).reduce((s,{n})=>s+n.len/12*(n.tuple===3?2/3:n.tuple===5?4/5:1),0);
-        wrap.append(label,music);$("practiceScore").append(wrap);
-        engrave(music,r);music.style.minWidth="0";
-        glyphs.push(...music.querySelectorAll("g.abcjs-note,g.abcjs-rest"));
-      }
-    }
+    drawRange();
     const token=session,version=signature();
-    if(check)takeStore(page.id).then(last=>{
+    if(check&&$("scope").value!=="focus")takeStore(page.id).then(last=>{
       if(last&&last.signature===version&&version===signature()&&session===token&&studio.open&&!stream&&!url){
         $("recentTake").hidden=false;
         $("recentTake").onclick=()=>analyse(last.blob,++session,true);
       }
     }).catch(()=>{});
-    feedback.textContent=targets.length+" 个目标音 · 可自由速度练习，打拍请戴耳机";
+    feedback.textContent="第 "+fromBar+"–"+(fromBar+barSources.length-1)+" 小节 · "+targets.length+" 个目标音 · 可自由速度练习，打拍请戴耳机";
   }
   function open(isTools){
     session++;tools=isTools;focusRows=null;
+    showOriginal(false);$("pickBars").hidden=$("toggleOriginal").hidden=tools;
     $("studioName").textContent=tools?"调音与节拍":page.piece;
     $("scope").lastElementChild.hidden=true;$("scope").value="row";$("scope").hidden=$("loadTake").hidden=tools;
     $("mic").textContent=tools?"开始调音":"开始录音";
@@ -173,7 +245,13 @@ $("scale").onclick=()=>{
   $("exitStudio").onclick=()=>studio.close();
   studio.onclose=()=>{session++;stopClicks();stopInput();clearPlayer()};
   window.addEventListener("pagehide",()=>{session++;stopInput();stopClicks();clearPlayer()});
-  $("discard").onclick=()=>{session++;removeAudio(page);render(false);feedback.textContent="录音已清除，练习日历保留"};
+  $("discard").onclick=async()=>{
+    const token=++session;
+    if($("scope").value!=="focus"){
+      try{await takeStore(page.id,null)}catch{feedback.textContent="本地录音清除失败";return}
+    }
+    if(token===session){render(false);feedback.textContent="本次录音已清除，练习日历保留"}
+  };
   player.ontimeupdate=()=>{if(loop&&player.currentTime>=loop[1]){player.currentTime=loop[0];player.play()}};
   player.onended=()=>{if(loop){player.currentTime=loop[0];player.play()}};
   function listen(lo,hi,repeat){
@@ -194,6 +272,7 @@ $("scale").onclick=()=>{
     const summary=(score==null?"匹配不足，暂不打分":"音准 "+score+" 分")+" · 匹配 "+good.length+"/"+targets.length+
       (rhythm==null?"":" · 节奏稳定 "+rhythm+"%");
     feedback.textContent=summary+" · 点音符回听";
+    showOriginal(false);
     for(const n of pairs)for(const i of n.slots){
       const g=glyphs[i];if(!g)continue;
       const d=n.cents, known=Math.abs(d)<=50;
@@ -210,18 +289,21 @@ $("scale").onclick=()=>{
       feedback.textContent=summary+" · 建议慢练第 "+a.bar+"–"+b.bar+" 小节";
       $("repeat").onclick=()=>{if(loop){loop=null;player.pause();$("repeat").textContent="循环偏差段"}else listen(lo,hi,true)};
       $("again").onclick=()=>{
-        const start=a.bar-fromBar,end=b.bar-fromBar;
-        focusRows={start:a.bar,rows:barSources.slice(start,end+1)};
-        $("scope").lastElementChild.hidden=false;
-        $("scope").value="focus";
         $("tempo").value=Math.max(30,Math.round(bpm()*.75));stopClicks();
-        render();studio.scrollTop=0;
+        choose(a.bar,b.bar,"慢练");
         feedback.textContent="慢练第 "+a.bar+"–"+b.bar+" 小节 · "+bpm()+" BPM · 再次录音仅评这一段";
       };
     }
+    if($("scope").value==="focus")feedback.textContent+=" · 选段录音仅本次回听";
     if(restored)return;
     const day=logDay(now());
-    day.sessions.push(new Date().toTimeString().slice(0,5)+"  "+page.piece+" · "+Math.round(duration)+" 秒 · "+summary);
+    const toBar=fromBar+barSources.length-1;
+    (day.stats??=[]).push({time:new Date().toISOString(),piece:page.piece,fromBar,toBar,referenceHz:a4(),tempoSetting:bpm(),
+      durationSec:Math.round(duration*10)/10,targets:targets.length,matched:good.length,
+      played:pairs.filter(n=>n.start!=null).length+result.extra,score,rhythm,
+      suggested:worst?.map(n=>n.bar)??null,
+      deviations:good.map(n=>[n.bar,Math.round(n.start*1000),n.cents])});
+    day.sessions.push(new Date().toTimeString().slice(0,5)+"  "+page.piece+" "+fromBar+"–"+toBar+" 小节 · "+Math.round(duration)+" 秒 · "+summary);
     if(!saveDay(now(),day))feedback.textContent+=" · 日历未保存";
   }
   async function analyse(blob,token,restored=false){
@@ -241,7 +323,7 @@ $("scale").onclick=()=>{
       const played=Practice.events(samples,rate,a4(),detector);
       url=URL.createObjectURL(blob);player.src=url;$("listening").hidden=false;
       report(Practice.align(targets,played),decoded.duration,restored);
-      if(!restored&&played.length)takeStore(page.id,{signature:signature(),blob}).catch(()=>{
+      if(!restored&&played.length&&$("scope").value!=="focus")takeStore(page.id,{signature:signature(),blob}).catch(()=>{
         if(token===session)feedback.textContent+=" · 录音仅供本次回听";
       });
     }catch(err){if(token===session)feedback.textContent="请检查文件，使用五分钟以内的录音。"+err.message}
@@ -261,7 +343,7 @@ $("scale").onclick=()=>{
       if(token!==session||!studio.open){incoming.getTracks().forEach(t=>t.stop());return}
       stream=incoming;
       $("mic").textContent=tools?"停止调音":"完成录音";
-      $("scope").disabled=$("loadTake").disabled=$("reference").disabled=true;
+      $("pickBars").disabled=$("scope").disabled=$("loadTake").disabled=$("reference").disabled=true;
       if(tools){
         const analyser=c.createAnalyser();analyser.fftSize=2048;
         c.createMediaStreamSource(stream).connect(analyser);

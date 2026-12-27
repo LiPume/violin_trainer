@@ -88,3 +88,10 @@ button.green:hover:not(:disabled){background:#005947}
 #journal textarea{height:120px}
 #sessions{max-height:36vh;overflow-y:auto;white-space:pre-wrap}
 @media(max-width:760px){aside .utility{grid-column:auto}aside nav{grid-row:3}.practiceHead{padding:0 12px 10px}.practiceHead h2{font-size:17px}#feedback{font-size:15px}}
+.group strong{cursor:pointer}
+#originalScore{padding:0 12px 30px;background:#eef2f7}
+#originalScore img{display:block;width:100%;max-width:1280px;margin:auto}
+#originalScore section{padding:12px 0}
+#originalScore strong{display:block;max-width:1280px;margin:0 auto 8px}
+#range input{font:inherit;width:88px;padding:8px;border:1px solid var(--line);border-radius:8px;margin-right:14px}
+#range .buttons{margin-top:20px}

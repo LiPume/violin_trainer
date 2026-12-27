@@ -107,17 +107,22 @@
     if (!msg.frameInfo.isMainFrame || ![self.web.URL.path isEqualToString:self.home.path] ||
         ![msg.body isKindOfClass:NSDictionary.class]) return;
     NSString *filename = msg.body[@"name"], *xml = msg.body[@"xml"];
-    if (![filename isKindOfClass:NSString.class] || ![xml isKindOfClass:NSString.class] ||
+    if (![filename isKindOfClass:NSString.class]) return;
+    BOOL dataExport = [filename.pathExtension isEqualToString:@"json"] && [msg.body[@"stats"] isKindOfClass:NSString.class];
+    if (dataExport) {
+        xml=msg.body[@"stats"];
+        if (![xml hasPrefix:@"{"]) return;
+    } else if (![xml isKindOfClass:NSString.class] ||
         ![xml hasPrefix:@"<?xml"] || ![filename.pathExtension isEqualToString:@"musicxml"]) return;
     NSSavePanel *panel = NSSavePanel.savePanel;
     panel.nameFieldStringValue = filename.lastPathComponent;
-    panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:@"musicxml"] ?: UTTypeXML];
+    panel.allowedContentTypes = dataExport ? @[UTTypeJSON] : @[[UTType typeWithFilenameExtension:@"musicxml"] ?: UTTypeXML];
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r){
         if (r!=NSModalResponseOK) return;
         NSError *err = nil;
         if (![xml writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:&err])
             [NSApp presentError:err];
-        else [self.web evaluateJavaScript:@"toast('乐谱已导出')" completionHandler:nil];
+        else [self.web evaluateJavaScript:@"toast('已导出到本机')" completionHandler:nil];
     }];
 }
 @end
