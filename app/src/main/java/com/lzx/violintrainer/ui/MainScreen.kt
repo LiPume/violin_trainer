@@ -3,621 +3,1313 @@ package com.lzx.violintrainer.ui
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
-import android.view.*
+import android.view.Gravity
+import android.view.View
 import android.widget.*
 import com.lzx.violintrainer.audio.*
 import com.lzx.violintrainer.ui.theme.*
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.YearMonth
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.*
 
-class MainScreen(private val host:Activity):LinearLayout(host) {
-    private val prefs=host.getSharedPreferences("practice",Context.MODE_PRIVATE)
-    private val input=AudioInputManager(host)
-    private val output=Output()
-    private val io=Executors.newSingleThreadExecutor()
-    private val font=Typeface.createFromAsset(host.assets,"Bravura.otf")
-    private fun asset(file:String)=host.assets.open(file).bufferedReader().use { it.readText() }
-    private val scores=buildList<Score> {
-        add(score("Ode","欢乐颂",asset("ode_to_joy.csv")))
-        val drills=asset("kreutzer.csv")
-        listOf("分弓","连弓","混合节奏","长音与揉弦").forEachIndexed { i,title ->
-            add(score("ABCD"[i].toString(),"克莱采尔  ·  $title",drills))
-        }
-        imported().listFiles()?.filter{it.extension=="xml"}?.sortedBy{it.name}?.take(20)?.forEach{file->
-            runCatching {importScore(file.readText(),file.nameWithoutExtension)}.getOrNull()?.let{add(it)}
+class MainScreen(private val host: Activity) : LinearLayout(host) {
+    private val prefs = host.getSharedPreferences("practice", Context.MODE_PRIVATE)
+    private val input = AudioInputManager(host)
+    private val output = Output()
+    private val io = Executors.newSingleThreadExecutor()
+    private val font = Typeface.createFromAsset(host.assets, "Bravura.otf")
+
+    private fun asset(file: String) = host.assets.open(file).bufferedReader().use { it.readText() }
+    private fun importedDir() = File(host.noBackupFilesDir, "library").apply { mkdirs() }
+
+    private val scores = buildList<Score> {
+        // Load bundled personal library MusicXML if present (included in local personal APK, absent from public APK)
+        runCatching { host.assets.list("library") }.getOrNull().orEmpty()
+            .filter { it.endsWith(".musicxml") || it.endsWith(".xml") }
+            .sorted()
+            .forEach { fn ->
+                runCatching {
+                    val text = asset("library/$fn")
+                    importScore(text, "lib-${fn.substringBeforeLast('.')}", fn.substringBeforeLast('.'))
+                }.getOrNull()?.let { add(it) }
+            }
+        // User-imported scores (up to 200!)
+        importedDir().listFiles()?.filter { it.extension == "xml" }?.sortedByDescending { it.lastModified() }
+            ?.take(200)?.forEach { file ->
+                runCatching { importScore(file.readText(), file.nameWithoutExtension) }.getOrNull()?.let { add(it) }
+            }
+        // Classic public-domain starter exercises
+        add(score("Ode", "欢乐颂", asset("ode_to_joy.csv")))
+        val drills = asset("kreutzer.csv")
+        listOf("分弓", "连弓", "混合节奏", "长音与揉弦").forEachIndexed { i, title ->
+            add(score("ABCD"[i].toString(), "克莱采尔 · $title", drills))
         }
     }.toMutableList()
-    private var tune=prefs.getInt("mode",0)
-    private var rehearsal=prefs.getBoolean("rehearsal",false)
-    private var tolerance=prefs.getInt("tolerance",10)
-    private var ref=prefs.getInt("ref",442)
-    private var page=0
-    private var bpm=prefs.getInt("bpm",96)
-    private var beats=prefs.getInt("beats",4)
-    private var choice=prefs.getInt("score",0).coerceIn(scores.indices)
-    private var drill:Score?=null
-    private val song get()=drill?:scores[choice]
-    private var speed=prefs.getInt(song.id,song.tempo)
-    private var clickEnabled=prefs.getBoolean("guide",true)
-    private var live=false
-    private var metro=false
-    private var running=false
-    private var recording=false
-    private var saving=false
-    private var playing=false
-    private var active=false
-    private var closed=false
-    private var token=0
-    private var requesting=false
-    private var afterPermission:(()->Unit)?=null
-    private var reviewMode=false
-    private var take:Take?=null
-    private var report:Review?=null
-    private val rowViews=mutableListOf<Staff>()
-    private val dots=mutableListOf<TextView>()
-    private var dial=Dial(host)
-    private lateinit var scroll:ScrollView
-    private lateinit var body:LinearLayout
-    private lateinit var footer:LinearLayout
-    private lateinit var status:TextView
-    private var startStop:TextView?=null
-    private var taps=mutableListOf<Long>()
-    private var guideIndex=-1
-    private val titles=listOf("调音器","节拍器","练习")
-    private val maxWidth get()=min(504, (resources.displayMetrics.widthPixels/resources.displayMetrics.density).toInt())
-    private val contentWidth get()=maxWidth-32
+
+    private var tune = prefs.getInt("mode", 0)
+    private var rehearsal = prefs.getBoolean("rehearsal", false)
+    private var tolerance = prefs.getInt("tolerance", 10)
+    private var ref = prefs.getInt("ref", 442)
+    private var page = 0 // 0=调音, 1=节拍, 2=练琴, 3=日历
+    private var bpm = prefs.getInt("bpm", 96)
+    private var beats = prefs.getInt("beats", 4)
+    private var choice = prefs.getInt("score", 0).coerceIn(scores.indices)
+    private var drill: Score? = null
+    private val song get() = drill ?: scores[choice]
+    private var speed = prefs.getInt(song.id, song.tempo)
+    private var clickEnabled = prefs.getBoolean("guide", false)
+    private var omrServerUrl: String
+        get() = prefs.getString("omr_server_url", "") ?: ""
+        set(v) { prefs.edit().putString("omr_server_url", v.trim()).apply() }
+
+    private var live = false
+    private var metro = false
+    private var running = false
+    private var recording = false
+    private var pausedRec = false
+    private var saving = false
+    private var playing = false
+    private var active = false
+    private var closed = false
+    private var token = 0
+    private var repeatToken = 0
+    private var requesting = false
+    private var afterPermission: (() -> Unit)? = null
+    private var pendingCameraUri: Uri? = null
+
+    private var reviewMode = false
+    private var take: Take? = null
+    private var report: Review? = null
+    private var follower: ScoreFollower? = null
+    private val rowViews = mutableListOf<Staff>()
+    private val dots = mutableListOf<TextView>()
+    private var dial = Dial(host)
+    private lateinit var scroll: ScrollView
+    private lateinit var body: LinearLayout
+    private lateinit var footer: LinearLayout
+    private lateinit var status: TextView
+    private var livePitchBadge: TextView? = null
+    private var startStop: TextView? = null
+    private var pauseBtn: TextView? = null
+    private var discardBtn: TextView? = null
+    private var taps = mutableListOf<Long>()
+    private var guideIndex = -1
+
+    // Calendar state
+    private var calMonth: YearMonth = YearMonth.now()
+    private var calSelected: LocalDate = LocalDate.now()
+
+    private val titles = listOf("调音", "节拍", "练琴", "日历")
+    private val maxWidth get() = min(540, (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt())
+    private val contentWidth get() = maxWidth - 28
 
     init {
-        orientation=VERTICAL;gravity=Gravity.CENTER_HORIZONTAL;setBackgroundColor(Paper)
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setBackgroundColor(Paper)
     }
 
-    private fun message(value:String)=Toast.makeText(host,value,Toast.LENGTH_SHORT).show()
-    private fun save(key:String,value:Int) {prefs.edit().putInt(key,value).apply()}
-    private fun awake(){ keepScreenOn=live||metro||recording||playing }
-    fun resume(){
-        active=true
-        if(requesting)return
-        if(page==0) live=input.hasPermission() && prefs.getBoolean("listen",true)
+    private fun message(value: String) = Toast.makeText(host, value, Toast.LENGTH_SHORT).show()
+    private fun saveInt(key: String, value: Int) { prefs.edit().putInt(key, value).apply() }
+    private fun awake() { keepScreenOn = live || metro || recording || playing }
+
+    fun resume() {
+        active = true
+        if (requesting) return
+        if (page == 0) live = input.hasPermission() && prefs.getBoolean("listen", true)
         show()
-        afterPermission?.let {afterPermission=null;it()}
+        afterPermission?.let { afterPermission = null; it() }
     }
-    fun pause(){
-        active=false
-        if(recording)finishTake()
+
+    fun pause() {
+        active = false
+        if (recording) finishTake()
         stopSound()
     }
-    fun close(){closed=true;input.close();output.close();io.shutdown()}
-    private fun stopSound(){
-        input.stopListening();output.stop()
-        running=false;live=false;metro=false;playing=false;awake()
-    }
-    private fun requireMic(launch:()->Unit){
-        if(input.hasPermission()) { launch();return }
-        afterPermission=launch
-        requesting=true
-        host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),31)
-    }
-    fun permissionResult(){
-        requesting=false
-        if(!input.hasPermission()){
-            afterPermission=null
-            AlertDialog.Builder(host).setTitle("需要麦克风权限")
-                .setMessage("调音和录音需要使用麦克风。你也可以直接看谱、使用节拍器。")
-                .setNegativeButton("取消",null)
-                .setPositiveButton("打开设置"){_,_->host.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:"+host.packageName)))}.show()
-        }
-        if(active)resume()
+
+    fun close() {
+        closed = true
+        input.close()
+        output.close()
+        io.shutdown()
     }
 
-    private fun settings(){
-        if(recording||saving||playing)return
-        val picker=NumberPicker(host).apply {minValue=400;maxValue=480;value=ref;wrapSelectorWheel=false}
-        AlertDialog.Builder(host).setTitle("标准音 A4（Hz）").setView(picker)
-            .setNegativeButton("取消",null).setNeutralButton("开源信息"){_,_->licenses()}
-            .setPositiveButton("确定"){_,_->picker.clearFocus();ref=picker.value;save("ref",ref);show()}.show()
+    private fun stopSound() {
+        input.stopListening()
+        output.stop()
+        running = false
+        live = false
+        metro = false
+        playing = false
+        pausedRec = false
+        awake()
     }
-    private fun licenses(){
-        val names=arrayOf("TarsosDSP 2.6.0  ·  GPL v3","Bravura  ·  SIL OFL","乐谱来源")
-        AlertDialog.Builder(host).setTitle("弦音").setItems(names){_,i->
-            val txt=when(i){
-                0->"Joren Six · github.com/JorenSix/TarsosDSP\n"+asset("TarsosDSP-LICENSE.txt")
-                1->asset("Bravura-LICENSE.txt")
-                else->"贝多芬《第九交响曲》终乐章主题，G. Grove，1882 年版第 44 页，谱例 35。\n\n克莱采尔《42 首练习曲》第 2 首，E. Singer 编订，G. Schirmer 1894 年版第 4 页。含弓法、节奏和长音改编。"
-            }
-            AlertDialog.Builder(host).setTitle(names[i]).setMessage(txt).setPositiveButton("关闭",null).show()
+
+    private fun requireMic(launch: () -> Unit) {
+        if (input.hasPermission()) { launch(); return }
+        afterPermission = launch
+        requesting = true
+        host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 31)
+    }
+
+    fun permissionResult() {
+        requesting = false
+        if (!input.hasPermission()) {
+            afterPermission = null
+            AlertDialog.Builder(host).setTitle("需要麦克风权限")
+                .setMessage("调音、跟谱和录音需要使用麦克风。您也可以直接看谱、使用节拍器和日历。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("打开设置") { _, _ ->
+                    host.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + host.packageName))
+                    )
+                }.show()
+        }
+        if (active) resume()
+    }
+
+    private fun settingsDialog() {
+        if (recording || saving || playing) return
+        val picker = NumberPicker(host).apply { minValue = 400; maxValue = 480; value = ref; wrapSelectorWheel = false }
+        AlertDialog.Builder(host).setTitle("标准音 A4 (Hz)")
+            .setView(picker)
+            .setNegativeButton("取消", null)
+            .setNeutralButton("更多设置") { _, _ -> extraSettingsDialog() }
+            .setPositiveButton("确定") { _, _ ->
+                picker.clearFocus()
+                ref = picker.value
+                saveInt("ref", ref)
+                show()
+            }.show()
+    }
+
+    private fun extraSettingsDialog() {
+        val items = arrayOf("配置电脑 AI 识谱服务 (homr)", "开源许可与版本信息 (v2.0.0)")
+        AlertDialog.Builder(host).setTitle("弦音设置").setItems(items) { _, i ->
+            if (i == 0) configureOmrServer() else showLicenses()
         }.show()
     }
-    private fun tabs(){
-        val bar=host.stack(true).apply {setBackgroundColor(White);pad(12,7)}
-        titles.forEachIndexed {i,label->
-            val on=i==page
-            bar.cell(host.action(label,if(on)Navy else White,if(on)White else Muted,17) {
-                if(i!=page && !recording && !saving) {
-                    stopSound();page=i;reviewMode=false
-                    if(page==0) live=input.hasPermission() && prefs.getBoolean("listen",true)
-                    show()
-                } else if(recording)message("请先结束录音")
-            })
+
+    private fun configureOmrServer() {
+        val box = host.stack().apply { pad(18, 10) }
+        box.put(host.label("输入电脑端「手机 AI 识谱服务」显示的局域网地址（例如 http://192.168.1.39:8766）。留空则使用本机离线识谱。", 14, Muted))
+        val edit = EditText(host).apply {
+            hint = "http://192.168.x.x:8766"
+            setText(omrServerUrl)
+            isSingleLine = true
+        }
+        box.put(edit, top = 10)
+        AlertDialog.Builder(host).setTitle("AI 高精度识谱服务 (可选)").setView(box)
+            .setNegativeButton("取消", null)
+            .setNeutralButton("清空") { _, _ -> omrServerUrl = ""; message("已切换为纯离线识谱") }
+            .setPositiveButton("保存") { _, _ ->
+                omrServerUrl = edit.text.toString()
+                message(if (omrServerUrl.isEmpty()) "已设为离线识谱" else "已保存 AI 识谱地址")
+            }.show()
+    }
+
+    private fun showLicenses() {
+        val names = arrayOf("TarsosDSP 2.6.0 · GPL v3", "Bravura 乐谱字体 · SIL OFL", "近场抗干扰与开源 OMR 说明")
+        AlertDialog.Builder(host).setTitle("弦音 2.0.0").setItems(names) { _, i ->
+            val txt = when (i) {
+                0 -> "Joren Six · github.com/JorenSix/TarsosDSP\n" + asset("TarsosDSP-LICENSE.txt")
+                1 -> asset("Bravura-LICENSE.txt")
+                else -> "排练抗干扰引擎采用 4 阶 185Hz Butterworth 高通滤波、近场高频预加重、4096 点谐波梳状显著性与 3 帧 Track-Lock 状态机。\n\n支持本机离线图像/PDF 识谱，并可连接电脑端开源 homr (MIT) 引擎获得高精度 AI 识谱。"
+            }
+            AlertDialog.Builder(host).setTitle(names[i]).setMessage(txt).setPositiveButton("关闭", null).show()
+        }.show()
+    }
+
+    private fun tabs() {
+        val bar = host.stack(true).apply {
+            setBackgroundColor(White)
+            pad(10, 7)
+        }
+        val icons = listOf("🎯 ", "⏱ ", "🎻 ", "📅 ")
+        titles.forEachIndexed { i, label ->
+            val on = i == page
+            bar.cell(
+                host.action(
+                    icons[i] + label,
+                    if (on) Navy else White,
+                    if (on) White else Muted,
+                    15,
+                    radius = 12
+                ) {
+                    if (i != page && !recording && !saving) {
+                        stopSound()
+                        page = i
+                        reviewMode = false
+                        if (page == 0) live = input.hasPermission() && prefs.getBoolean("listen", true)
+                        show()
+                    } else if (recording) {
+                        message("请先暂停或结束当前录音")
+                    }
+                },
+                gap = 4
+            )
         }
         put(bar)
     }
-    private fun show(){
-        if(!active || closed)return
+
+    private fun show() {
+        if (!active || closed) return
         token++
         removeAllViews()
-        dots.clear();rowViews.clear();startStop=null
-        val head=host.stack(true).apply {pad(17,9)}
-        head.cell(host.label(titles[page],29,Ink,true).apply {gravity=Gravity.START or Gravity.CENTER_VERTICAL})
-        if(page==0) {
-            head.put(host.action("±$tolerance 音分",White,Blue,16) {
-                val values=intArrayOf(10,5)
-                AlertDialog.Builder(host).setTitle("调音判准范围")
-                    .setSingleChoiceItems(arrayOf("日常    ±10 音分","精调    ±5 音分"),
-                        values.indexOf(tolerance)) { dialog, which ->
-                        tolerance=values[which]
-                        save("tolerance",tolerance)
-                        dialog.dismiss()
-                        show()
-                    }.setNegativeButton("取消",null).show()
-            },w=92)
+        dots.clear()
+        rowViews.clear()
+        startStop = null
+        pauseBtn = null
+        discardBtn = null
+        livePitchBadge = null
+
+        val head = host.stack(true).apply { pad(14, 8) }
+        val pageTitle = when (page) {
+            0 -> "调音器"
+            1 -> "节拍器"
+            2 -> "练琴与跟谱"
+            else -> "练习日历"
         }
-        head.put(host.action("A4  $ref Hz",White,Navy,16){settings()},w=105,start=6)
-        put(head,w=maxWidth)
-        scroll=ScrollView(host).apply {isVerticalScrollBarEnabled=false}
-        body=host.stack().apply {pad(16,4)}
+        head.cell(host.label(pageTitle, 24, Ink, true).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+        if (page == 0) {
+            head.put(host.action("±$tolerance¢", White, Blue, 14, Stroke, 10) {
+                tolerance = if (tolerance == 10) 5 else 10
+                saveInt("tolerance", tolerance)
+                show()
+            }, w = 72)
+        }
+        head.put(host.action("A4 $ref", White, Navy, 14, Stroke, 10) { settingsDialog() }, w = 84, start = 6)
+        put(head, w = maxWidth)
+
+        scroll = ScrollView(host).apply { isVerticalScrollBarEnabled = false }
+        body = host.stack().apply { pad(14, 4) }
         scroll.addView(body)
-        put(scroll,0,maxWidth,1f)
-        footer=host.stack().apply {pad(16,7)}
-        put(footer,w=maxWidth)
-        when(page){
-            0->tuner()
-            1->metronome()
-            else->practice()
+        put(scroll, 0, maxWidth, 1f)
+        footer = host.stack().apply { pad(14, 6) }
+        put(footer, w = maxWidth)
+
+        when (page) {
+            0 -> tunerPage()
+            1 -> metronomePage()
+            2 -> practicePage()
+            else -> calendarPage()
         }
         tabs()
         awake()
     }
 
-    private fun tuner(){
-        val row=host.stack(true)
-        val choices=listOf(0,55,62,69,76,-1)
-        for(i in choices){
-            val on=tune==i
-            row.cell(host.action(when(i){0->"自动";-1->"全音域";else->name(i).take(1)},
-                if(on)Navy else White,if(on)White else Ink,16){
-                if(playing){output.stop();playing=false}
-                tune=i;save("mode",i);show()
-            }.apply {contentDescription=when(i){0->"自动识别四弦";-1->"十二平均律，所有音";else->name(i)+" 弦"}},weight=if(i==-1)1.65f else if(i==0)1.22f else 1f,gap=4)
-        }
-        body.put(row)
-        dial=Dial(host)
-        input.calibration=ref;input.targetMode=tune;input.rehearsal=rehearsal
-        dial.reset(ref,tune,live,tolerance,rehearsal)
-        body.put(dial,h=(contentWidth*1.14).toInt(),top=10)
-        body.put(host.action(if(rehearsal)"抗干扰   ·   已开启" else "抗干扰   ·   关闭",if(rehearsal)Green else White,if(rehearsal)White else Ink,17){
-            rehearsal=!rehearsal
-            prefs.edit().putBoolean("rehearsal",rehearsal).apply()
-            input.stopListening();running=false;show()
-        },top=10)
-        val quick=host.stack(true).apply {background=host.panel(White,18,Stroke);pad(8)}
-        quick.cell(host.action("−",Paper,Blue,25){changeTempo(bpm-1);show()},.8f)
-        quick.cell(host.action("$bpm BPM",White,Navy,19){pickSpeed(false)},2f)
-        quick.cell(host.action("+",Paper,Blue,23){changeTempo(bpm+1);show()},.8f)
-        quick.cell(host.action(if(metro)"暂停" else "打拍",if(metro)Green else Navy){
-            toggleMetro();show()
-        },1.4f)
-        body.put(quick,top=12)
-        val controls=host.stack(true)
-        val key=if(tune>0)tune else 69
-        controls.cell(host.action(if(playing)"停止示范" else "听 "+name(key),White,Blue,18) {
-            if(playing) {
-                output.stop();playing=false;show()
-            } else {
-                metro=false;playing=true;show()
-                output.reference(hz(key.toDouble(),ref)) {ok->
-                    playing=false;show()
-                    if(!ok)message("标准音播放失败")
+    // ==================== TAB 1: 大气专业调音器（致敬参考图） ====================
+    private fun tunerPage() {
+        // Top quick bar: green BPM + play + wide tuning fork + anti-interference toggle
+        val quick = host.stack(true)
+        quick.cell(host.action("♩=$bpm", QuickGreen, White, 16, radius = 12) { pickSpeed(false) }, 1.15f)
+        quick.cell(host.action(if (metro) "⏸" else "▶", if (metro) Amber else QuickGreen, White, 18, radius = 12) {
+            toggleMetro(); show()
+        }, 0.72f)
+        val forkKey = if (tune > 0) tune else 69
+        quick.cell(
+            host.action(
+                if (playing) "⏹ 停止示范" else "⑂ ${name(forkKey)} (${solfege(forkKey)})",
+                if (playing) BlueSoft else White,
+                if (playing) Blue else Ink,
+                15,
+                Stroke,
+                12
+            ) {
+                if (playing) {
+                    output.stop(); playing = false; show()
+                } else {
+                    metro = false; playing = true; show()
+                    output.reference(hz(forkKey.toDouble(), ref)) { ok ->
+                        playing = false; show()
+                        if (!ok) message("标准音播放失败")
+                    }
                 }
+            },
+            1.65f
+        )
+        body.put(quick)
+
+        // Hero Charcoal Precision Dial (takes center stage!)
+        dial = Dial(host)
+        input.calibration = ref
+        input.targetMode = tune
+        input.rehearsal = rehearsal
+        dial.reset(ref, tune, live, tolerance, rehearsal)
+        body.put(dial, h = (contentWidth * 1.18).toInt(), top = 10)
+
+        // Anti-interference rehearsal switch
+        body.put(
+            host.action(
+                if (rehearsal) "🛡 排练抗干扰：已开启（切低频 + 锁定近场琴音）" else "🛡 排练抗干扰：关闭（点击开启嘈杂环境过滤）",
+                if (rehearsal) Green else White,
+                if (rehearsal) White else Ink,
+                14,
+                if (rehearsal) 0 else Stroke,
+                12
+            ) {
+                rehearsal = !rehearsal
+                prefs.edit().putBoolean("rehearsal", rehearsal).apply()
+                input.stopListening(); running = false; show()
+            },
+            top = 10
+        )
+
+        // String / Chromatic selector
+        val row = host.stack(true)
+        val choices = listOf(0, 55, 62, 69, 76, -1)
+        for (i in choices) {
+            val on = tune == i
+            val txt = when (i) {
+                0 -> "自动"
+                -1 -> "全音域"
+                55 -> "G\nSol"
+                62 -> "D\nRe"
+                69 -> "A\nLa"
+                else -> "E\nMi"
             }
-        },1f,h=56)
-        controls.cell(host.action(if(live)"停止调音" else "开始调音",if(live)Navy else Green,White,19){
-            if(live) {
-                input.stopListening();running=false;live=false
-                prefs.edit().putBoolean("listen",false).apply();show()
-            } else requireMic {
-                prefs.edit().putBoolean("listen",true).apply();live=true;show()
-            }
-        },1.6f,h=56)
-        footer.put(controls)
-        if(live && !running) {
-            running=true
-            input.start(ref,bpm,false,{}, {if(!playing)dial.feed(it)}, {}, {
-                running=false;live=false;show();message("麦克风无法启动，请检查权限或其他录音应用")
+            row.cell(
+                host.action(txt, if (on) Navy else White, if (on) White else Ink, 14, if (on) 0 else Stroke, 11) {
+                    if (playing) { output.stop(); playing = false }
+                    tune = i
+                    saveInt("mode", i)
+                    show()
+                },
+                weight = if (i == -1) 1.45f else if (i == 0) 1.15f else 0.95f,
+                gap = 5
+            )
+        }
+        body.put(row, top = 10)
+
+        footer.put(
+            host.action(if (live) "⏹ 停止调音" else "🎙 开始调音", if (live) Red else Green, White, 17, radius = 14) {
+                if (live) {
+                    input.stopListening(); running = false; live = false
+                    prefs.edit().putBoolean("listen", false).apply(); show()
+                } else requireMic {
+                    prefs.edit().putBoolean("listen", true).apply(); live = true; show()
+                }
+            },
+            h = 52
+        )
+
+        if (live && !running) {
+            running = true
+            input.start(ref, bpm, false, {}, { if (!playing) dial.feed(it) }, {}, {
+                running = false; live = false; show(); message("麦克风无法启动，请检查权限")
             })
         }
     }
 
-    private fun changeTempo(n:Int){
-        bpm=n.coerceIn(30,240);save("bpm",bpm)
-        if(metro)startMetro()
+    // ==================== TAB 2: 节拍器与四弦音叉 ====================
+    private fun changeTempo(n: Int) {
+        bpm = n.coerceIn(30, 240)
+        saveInt("bpm", bpm)
+        if (metro) startMetro()
     }
-    private fun pickSpeed(practice:Boolean){
-        if(recording||saving||playing)return
-        val picker=NumberPicker(host).apply {
-            minValue=30;maxValue=240;value=if(practice)speed else bpm;wrapSelectorWheel=false
+
+    private fun pickSpeed(practice: Boolean) {
+        if (recording || saving || playing) return
+        val picker = NumberPicker(host).apply {
+            minValue = 30; maxValue = 240
+            value = if (practice) speed else bpm
+            wrapSelectorWheel = false
         }
-        AlertDialog.Builder(host).setTitle("每分钟拍数").setView(picker).setNegativeButton("取消",null)
-            .setPositiveButton("确定"){_,_->
+        AlertDialog.Builder(host).setTitle("选择速度 (BPM)").setView(picker)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确定") { _, _ ->
                 picker.clearFocus()
-                if(practice){speed=picker.value;if(drill==null)save(song.id,speed)}else changeTempo(picker.value)
+                if (practice) {
+                    speed = picker.value
+                    if (drill == null) saveInt(song.id, speed)
+                } else changeTempo(picker.value)
                 show()
             }.show()
     }
-    private fun startMetro(){
-        metro=true;awake()
-        output.click(bpm,beats,{n->
-            dots.forEachIndexed {i,v->v.background=host.panel(if(i==n%beats)if(i==0)Mint else White else 0x335A88BD,12)}
-        },{metro=false;show();message("节拍器启动失败")})
+
+    private fun startMetro() {
+        metro = true
+        awake()
+        output.click(bpm, beats, { n ->
+            dots.forEachIndexed { i, v ->
+                v.background = host.panel(if (i == n % beats) if (i == 0) Mint else White else 0x336C8EB3, 12)
+            }
+        }, { metro = false; show(); message("节拍器启动失败") })
     }
-    private fun toggleMetro(){
-        playing=false
-        if(metro){output.stop();metro=false;awake()}else startMetro()
+
+    private fun toggleMetro() {
+        playing = false
+        if (metro) { output.stop(); metro = false; awake() } else startMetro()
     }
-    private fun metronome(){
-        val panel=host.stack().apply {background=host.panel(Navy,24);pad(14,26)}
-        val indicator=host.stack(true)
-        repeat(beats){i->
-            val v=host.label("",15).apply {background=host.panel(if(i==0)Mint else 0x335A88BD,12)}
-            dots.add(v);indicator.cell(v,h=17)
+
+    private fun metronomePage() {
+        val panel = host.stack().apply { background = host.panel(DialBg, 22); pad(16, 24) }
+        val indicator = host.stack(true)
+        repeat(beats) { i ->
+            val v = host.label("", 14).apply { background = host.panel(if (i == 0) Mint else 0x336C8EB3, 12) }
+            dots.add(v)
+            indicator.cell(v, h = 16)
         }
         panel.put(indicator)
-        val digits=host.label(bpm.toString(),80,White,true).apply {setOnClickListener{pickSpeed(false)}}
-        panel.put(digits,top=18)
-        panel.put(host.label("BPM",18,Mint,true))
-        val adjust=host.stack(true)
-        adjust.put(host.action("−",0x304D719D,White,24){changeTempo(bpm-1);show()},w=52)
+        val digits = host.label(bpm.toString(), 74, White, true).apply { setOnClickListener { pickSpeed(false) } }
+        panel.put(digits, top = 16)
+        panel.put(host.label("BPM", 16, Mint, true))
+        val adjust = host.stack(true)
+        adjust.put(host.action("−", 0x33FFFFFF, White, 22, radius = 11) { changeTempo(bpm - 1); show() }, w = 48)
         adjust.cell(SeekBar(host).apply {
-            max=210;progress=bpm-30
-            progressTintList=android.content.res.ColorStateList.valueOf(Mint)
-            thumbTintList=progressTintList
-            contentDescription="调节速度"
-            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-                override fun onStartTrackingTouch(bar:SeekBar){}
-                override fun onProgressChanged(bar:SeekBar,v:Int,user:Boolean){digits.text=(v+30).toString()}
-                override fun onStopTrackingTouch(bar:SeekBar){changeTempo(bar.progress+30)}
+            max = 210
+            progress = bpm - 30
+            progressTintList = android.content.res.ColorStateList.valueOf(Mint)
+            thumbTintList = progressTintList
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(bar: SeekBar) {}
+                override fun onProgressChanged(bar: SeekBar, v: Int, user: Boolean) { digits.text = (v + 30).toString() }
+                override fun onStopTrackingTouch(bar: SeekBar) { changeTempo(bar.progress + 30) }
             })
         })
-        adjust.put(host.action("+",0x304D719D,White,24){changeTempo(bpm+1);show()},w=52)
-        panel.put(adjust,top=17)
+        adjust.put(host.action("+", 0x33FFFFFF, White, 22, radius = 11) { changeTempo(bpm + 1); show() }, w = 48)
+        panel.put(adjust, top = 16)
         body.put(panel)
-        val types=host.stack(true)
-        for(n in listOf(2,3,4,5,6)) types.cell(host.action("$n/4",if(n==beats)Navy else White,
-            if(n==beats)White else Navy,17){beats=n;save("beats",n);if(metro)startMetro();show()})
-        body.put(types,top=16)
-        val tap=host.action("点按测速",White,Blue,18) {
-            val time=SystemClock.elapsedRealtime()
-            if(taps.isNotEmpty() && time-taps.last()>2100)taps.clear()
+
+        val types = host.stack(true)
+        for (n in listOf(2, 3, 4, 5, 6)) {
+            types.cell(
+                host.action("$n/4", if (n == beats) Navy else White, if (n == beats) White else Navy, 16, Stroke, 12) {
+                    beats = n; saveInt("beats", n); if (metro) startMetro(); show()
+                }
+            )
+        }
+        body.put(types, top = 14)
+
+        body.put(host.action("👆 点按测速 (Tap Tempo)", White, Blue, 16, Stroke, 14) {
+            val time = SystemClock.elapsedRealtime()
+            if (taps.isNotEmpty() && time - taps.last() > 2100) taps.clear()
             taps.add(time)
-            if(taps.size>6)taps.removeAt(0)
-            if(taps.size>=2) {
-                val elapsed=time-taps.first()
-                if(elapsed>0){changeTempo((60000.0*(taps.size-1)/elapsed).roundToInt());show()}
-            } else message("跟着速度再点几下")
+            if (taps.size > 6) taps.removeAt(0)
+            if (taps.size >= 2) {
+                val elapsed = time - taps.first()
+                if (elapsed > 0) { changeTempo((60000.0 * (taps.size - 1) / elapsed).roundToInt()); show() }
+            } else message("请按心中节奏连续点按")
+        }, h = 54, top = 12)
+
+        // Four string quick forks
+        val forkCard = host.stack().apply { background = host.panel(White, 16, Stroke); pad(12, 12) }
+        forkCard.put(host.label("小提琴四弦标准音叉 (A4 = ${ref}Hz)", 14, Muted, true))
+        val forkRow = host.stack(true)
+        for (k in strings) {
+            forkRow.cell(
+                host.action("${name(k)}\n${solfege(k)}", CardSoft, Ink, 14, Stroke, 10) {
+                    metro = false; playing = true; show()
+                    output.reference(hz(k.toDouble(), ref)) { playing = false; show() }
+                }
+            )
         }
-        body.put(tap,h=64,top=14)
-        footer.put(host.action(if(metro)"暂停" else "开始打拍",Green,White,19){toggleMetro();show()},h=56)
+        forkCard.put(forkRow, top = 10)
+        body.put(forkCard, top = 12)
+
+        footer.put(
+            host.action(if (metro) "⏸ 暂停打拍" else "▶ 开始打拍", if (metro) Amber else Green, White, 17, radius = 14) {
+                toggleMetro(); show()
+            },
+            h = 52
+        )
     }
-private fun imported()=java.io.File(host.noBackupFilesDir,"library").apply{mkdirs()}
-    fun received(uri:Uri){
+
+    // ==================== 全格式乐谱导入 (拍照 / 相册 / PDF / MusicXML / MXL) ====================
+    private fun showImportMenu() {
+        val options = arrayOf(
+            "📷 拍照识谱（直接拍纸质乐谱）",
+            "🖼 相册选图识谱（JPG / PNG / WebP）",
+            "📄 导入 PDF 乐谱（自动识别多页）",
+            "🎼 导入 MusicXML / MXL 乐谱",
+            "⚙️ 配置电脑 AI 识谱服务（可选）"
+        )
+        AlertDialog.Builder(host).setTitle("导入乐谱（支持全格式）").setItems(options) { _, which ->
+            when (which) {
+                0 -> launchCameraCapture()
+                1 -> host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = "image/*"
+                }, 53)
+                2 -> host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = "application/pdf"
+                }, 54)
+                3 -> host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                }, 52)
+                4 -> configureOmrServer()
+            }
+        }.show()
+    }
+
+    private fun launchCameraCapture() {
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "xianyin_${System.currentTimeMillis()}.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            }
+            pendingCameraUri = host.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            pendingCameraUri?.let { intent.putExtra(MediaStore.EXTRA_OUTPUT, it) }
+        }
+        runCatching { host.startActivityForResult(intent, 55) }
+            .onFailure { message("未能打开相机，请改用「相册选图识谱」") }
+    }
+
+    private fun queryFileName(uri: Uri, fallback: String): String {
+        runCatching {
+            host.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) return c.getString(0) ?: fallback
+            }
+        }
+        return fallback
+    }
+
+    fun receivedDocument(uri: Uri) {
+        val fname = queryFileName(uri, "导入乐谱")
+        val lower = fname.lowercase(Locale.ROOT)
+        val mime = host.contentResolver.getType(uri) ?: ""
+        when {
+            lower.endsWith(".pdf") || mime == "application/pdf" -> receivedPdf(uri)
+            mime.startsWith("image/") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                lower.endsWith(".png") || lower.endsWith(".webp") -> receivedImage(uri)
+            else -> importMusicXmlUri(uri, fname.substringBeforeLast('.'))
+        }
+    }
+
+    private fun importMusicXmlUri(uri: Uri, titleHint: String) {
+        message("正在解析乐谱…")
         io.execute {
-            val parsed=runCatching{
-                val stream=host.contentResolver.openInputStream(uri)?:error("读取失败")
-                val data=readSheet(stream)
-                val id="user"+System.currentTimeMillis()
-                val result=importScore(data,id)
-                val folder=imported()
-                require((folder.list()?.size?:0)<20)
-                java.io.File(folder,id+".xml").writeText(data)
-                result
+            val parsed = runCatching {
+                val stream = host.contentResolver.openInputStream(uri) ?: error("无法读取文件")
+                val data = readSheet(stream)
+                saveImportedXml(data, titleHint)
             }
-            post{
-                if(closed)return@post
-                val item=parsed.getOrNull()
-                if(item==null){message("导入失败，请使用单声部 MusicXML，最多保留 20 首");return@post}
-                scores.add(item)
-                if(recording||saving)return@post
-                stopSound();page=2;drill=null;choice=scores.lastIndex;save("score",choice)
-                speed=item.tempo;reviewMode=false;take=null;report=null;show()
-                message(if(item.notes.any{it.key<55})"已导入，有低于 G3 的音，请回电脑校对" else "已导入 "+item.title+" · "+item.notes.size+" 个音")
-            }
-        }
-    }
-    private fun journal(){
-        val picker=DatePicker(host)
-        val log=host.label("",16,Ink).apply {pad(10)}
-        val note=EditText(host).apply{hint="今天练了什么？";maxLines=3}
-        fun key()="day-"+java.time.LocalDate.of(picker.year,picker.month+1,picker.dayOfMonth)
-        fun refresh(){
-            log.text=prefs.getString(key(),"当天没有练习记录")
-            note.setText(prefs.getString(key()+"-note",""))
-        }
-        var old=key()
-        picker.setOnDateChangedListener{_,_,_,_->
-            prefs.edit().putString(old+"-note",note.text.toString()).apply()
-            old=key();refresh()
-        }
-        refresh()
-        val panel=host.stack().apply {put(picker);put(log);put(note)}
-        AlertDialog.Builder(host).setTitle("练习日历").setView(ScrollView(host).apply{addView(panel)})
-            .setPositiveButton("保存"){_,_->prefs.edit().putString(key()+"-note",note.text.toString()).apply()}
-            .setNeutralButton("清空当天"){_,_->prefs.edit().remove(key()).remove(key()+"-note").apply()}.show()
-    }
-
-    private fun loop(p:Passage){
-        val saved=take?:return
-        val here=token
-        val seq=++repeatToken
-        playing=true;awake();startStop?.text="停止循环";focusNote(p.index)
-        status.text="第 ${song.number(p.index)}–${song.number(p.last)} 小节 · 循环回听"
-        output.replay(saved.samples,p.from,p.to){ok->
-            if(!ok)playEnded()
-            else postDelayed({if(playing&&active&&here==token&&repeatToken==seq)loop(p)},400)
+            post { onScoreImported(parsed, "MusicXML") }
         }
     }
 
-    private fun startRange(first:Int,last:Int,slow:Boolean){
-        val original=scores[choice]
-        val bpm=if(slow)max(30,(speed*.75).roundToInt()) else speed
-        val sub=focused(original,first,last,bpm)
-        if(sub==null){message("请选择包含音符的连续小节");return}
+    fun receivedImage(uri: Uri) {
+        val fname = queryFileName(uri, "拍照乐谱.jpg")
+        val title = fname.substringBeforeLast('.')
+        message(if (omrServerUrl.isNotEmpty()) "正在通过 AI 识谱引擎识别 $title…" else "正在离线识别乐谱图片 $title…")
+        io.execute {
+            val parsed = runCatching {
+                val bytes = host.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取图片")
+                val remoteXml = if (omrServerUrl.isNotEmpty()) SheetScanner.tryRemoteHomr(omrServerUrl, bytes, fname) else null
+                if (remoteXml != null) {
+                    saveImportedXml(remoteXml, title) to "homr AI"
+                } else {
+                    val bmp = SheetScanner.decodeScaledBitmap(bytes) ?: error("图片解码失败")
+                    try {
+                        val out = SheetScanner.scanBitmapsOffline(listOf(bmp), title)
+                        saveImportedXml(out.musicXml, title) to "离线识别"
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            }
+            post {
+                val pair = parsed.getOrNull()
+                if (pair != null) onScoreImported(Result.success(pair.first), pair.second)
+                else onScoreImported(Result.failure(parsed.exceptionOrNull() ?: Exception("识别失败")), "图片")
+            }
+        }
+    }
+
+    fun receivedPdf(uri: Uri) {
+        val fname = queryFileName(uri, "乐谱.pdf")
+        val title = fname.substringBeforeLast('.')
+        message(if (omrServerUrl.isNotEmpty()) "正在通过 AI 识谱引擎识别 PDF：$title…" else "正在离线解析并识别 PDF：$title…")
+        io.execute {
+            val parsed = runCatching {
+                val bytes = host.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取 PDF")
+                val remoteXml = if (omrServerUrl.isNotEmpty()) SheetScanner.tryRemoteHomr(omrServerUrl, bytes, fname) else null
+                if (remoteXml != null) {
+                    saveImportedXml(remoteXml, title) to "homr AI"
+                } else {
+                    val pfd = host.contentResolver.openFileDescriptor(uri, "r") ?: error("无法打开 PDF")
+                    val bitmaps = pfd.use { SheetScanner.decodePdfPages(it) }
+                    try {
+                        val out = SheetScanner.scanBitmapsOffline(bitmaps, title)
+                        saveImportedXml(out.musicXml, title) to "离线 PDF 识别"
+                    } finally {
+                        bitmaps.forEach { it.recycle() }
+                    }
+                }
+            }
+            post {
+                val pair = parsed.getOrNull()
+                if (pair != null) onScoreImported(Result.success(pair.first), pair.second)
+                else onScoreImported(Result.failure(parsed.exceptionOrNull() ?: Exception("PDF 识别失败")), "PDF")
+            }
+        }
+    }
+
+    fun receivedCameraPhoto(data: Intent?) {
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (uri != null) {
+            receivedImage(uri)
+            return
+        }
+        @Suppress("DEPRECATION")
+        val thumb = data?.extras?.get("data") as? Bitmap
+        if (thumb == null) {
+            message("未获取到照片，请重试")
+            return
+        }
+        message("正在识别拍摄的乐谱…")
+        io.execute {
+            val parsed = runCatching {
+                val baos = ByteArrayOutputStream()
+                thumb.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+                val bytes = baos.toByteArray()
+                val title = "拍照乐谱 ${LocalTime.now().toString().take(5)}"
+                val remoteXml = if (omrServerUrl.isNotEmpty()) SheetScanner.tryRemoteHomr(omrServerUrl, bytes, "photo.jpg") else null
+                if (remoteXml != null) saveImportedXml(remoteXml, title) to "homr AI"
+                else {
+                    val out = SheetScanner.scanBitmapsOffline(listOf(thumb), title)
+                    saveImportedXml(out.musicXml, title) to "离线拍照识别"
+                }
+            }
+            post {
+                val pair = parsed.getOrNull()
+                if (pair != null) onScoreImported(Result.success(pair.first), pair.second)
+                else onScoreImported(Result.failure(parsed.exceptionOrNull() ?: Exception("识别失败")), "拍照")
+            }
+        }
+    }
+
+    private fun saveImportedXml(xmlData: String, titleHint: String): Score {
+        val id = "user" + System.currentTimeMillis()
+        val result = importScore(xmlData, id, titleHint)
+        val folder = importedDir()
+        require((folder.list()?.size ?: 0) < 200) { "曲库已达 200 首上限，请先清理旧谱" }
+        File(folder, "$id.xml").writeText(xmlData)
+        return result
+    }
+
+    private fun onScoreImported(res: Result<Score>, engineTag: String) {
+        if (closed) return
+        val item = res.getOrNull()
+        if (item == null) {
+            message("导入失败：${res.exceptionOrNull()?.message ?: "请检查乐谱文件"}")
+            return
+        }
+        scores.add(0, item)
+        if (recording || saving) return
         stopSound()
-        drill=sub;take=null;report=null;reviewMode=false;speed=bpm
+        page = 2
+        drill = null
+        choice = 0
+        saveInt("score", 0)
+        speed = item.tempo
+        reviewMode = false
+        take = null
+        report = null
+        show()
+        message("已通过 $engineTag 导入「${item.title}」(${item.notes.size} 音)")
+    }
+
+    // ==================== TAB 3: 练琴、实时跟谱、暂停续录与灾难段复盘 ====================
+    private fun loop(p: Passage) {
+        val saved = take ?: return
+        val here = token
+        val seq = ++repeatToken
+        playing = true
+        awake()
+        startStop?.text = "⏹ 停止循环"
+        focusNote(p.index)
+        status.text = "循环回听灾难段 · 第 ${song.number(p.index)}–${song.number(p.last)} 小节（平均偏 ${p.avgAbsCents}¢）"
+        output.replay(saved.samples, p.from, p.to) { ok ->
+            if (!ok) playEnded()
+            else postDelayed({ if (playing && active && here == token && repeatToken == seq) loop(p) }, 450)
+        }
+    }
+
+    private fun startRange(first: Int, last: Int, slow: Boolean) {
+        val original = scores[choice]
+        val targetBpm = if (slow) max(30, (speed * 0.75).roundToInt()) else speed
+        val sub = focused(original, first, last, targetBpm)
+        if (sub == null) { message("请选择包含音符的连续小节"); return }
+        stopSound()
+        drill = sub
+        take = null
+        report = null
+        reviewMode = false
+        speed = targetBpm
         show()
     }
-    private fun chooseRange(){
-        if(saving||recording||playing)return
-        val original=scores[choice]
-        val low=original.firstBar
-        val high=low+max(original.notes.last().bar,original.widths.size)-1
-        val a=NumberPicker(host).apply{minValue=low;maxValue=high;value=low;wrapSelectorWheel=false}
-        val b=NumberPicker(host).apply{minValue=low;maxValue=high;value=min(high,low+3);wrapSelectorWheel=false}
-        val box=host.stack(true).apply {put(a,w=108);put(host.label("至"),w=44);put(b,w=108)}
+
+    private fun chooseRange() {
+        if (saving || recording || playing) return
+        val original = scores[choice]
+        val low = original.firstBar
+        val high = low + max(original.notes.last().bar, original.widths.size) - 1
+        val a = NumberPicker(host).apply { minValue = low; maxValue = high; value = low; wrapSelectorWheel = false }
+        val b = NumberPicker(host).apply { minValue = low; maxValue = high; value = min(high, low + 7); wrapSelectorWheel = false }
+        val box = host.stack(true).apply { put(a, w = 104); put(host.label("至"), w = 40); put(b, w = 104) }
         AlertDialog.Builder(host).setTitle("分段练习 · 起止小节").setView(box)
-            .setPositiveButton("开始"){_,_->a.clearFocus();b.clearFocus();startRange(a.value-low+1,b.value-low+1,false)}
-            .setNegativeButton("取消",null).show()
+            .setPositiveButton("练这段") { _, _ ->
+                a.clearFocus(); b.clearFocus()
+                startRange(a.value - low + 1, b.value - low + 1, false)
+            }
+            .setNegativeButton("取消", null).show()
     }
 
-    private fun practice(){
-        val here=token
-        val selected=song
-        val title=host.action(selected.title+"   ▾",White,Navy,20) {
-            if(!recording && !saving) {
-                AlertDialog.Builder(host).setTitle("选择乐谱")
-                    .setItems(scores.map{it.title}.toTypedArray()){_,index->
-                        stopSound()
-                        drill=null;choice=index;save("score",choice);speed=prefs.getInt(song.id,song.tempo)
-                        take=null;report=null;reviewMode=false;show()
-                    }.show()
+    private fun practicePage() {
+        val here = token
+        val selected = song
+
+        // Piece selector card
+        body.put(
+            host.action("🎼 ${selected.title}   ▾", White, Navy, 18, Stroke, 14) {
+                if (!recording && !saving) {
+                    AlertDialog.Builder(host).setTitle("选择曲目（共 ${scores.size} 首）")
+                        .setItems(scores.map { "${it.title}  (${it.notes.size} 音)" }.toTypedArray()) { _, index ->
+                            stopSound()
+                            drill = null
+                            choice = index
+                            saveInt("score", choice)
+                            speed = prefs.getInt(song.id, song.tempo)
+                            take = null
+                            report = null
+                            reviewMode = false
+                            show()
+                        }.show()
+                }
+            },
+            h = 52
+        )
+
+        if (drill != null) {
+            body.put(host.action("← 返回全曲（当前为分段慢练）", BlueSoft, Blue, 14, 0, 12) {
+                if (!recording && !saving) {
+                    stopSound(); drill = null; take = null; report = null; reviewMode = false
+                    speed = prefs.getInt(song.id, song.tempo); show()
+                }
+            }, top = 8)
+        } else if (!reviewMode) {
+            val manage = host.stack(true)
+            manage.cell(host.action("＋ 导入乐谱", BlueSoft, Blue, 14, 0, 12) {
+                if (!saving && !recording) showImportMenu()
+            }, 1.25f)
+            manage.cell(host.action("选小节", White, Navy, 14, Stroke, 12) { chooseRange() }, 0.9f)
+            if (selected.id.startsWith("user")) {
+                manage.cell(host.action("移除", RedSoft, Red, 14, 0, 12) {
+                    if (!saving && !recording) AlertDialog.Builder(host).setMessage("移除「${selected.title}」及其录音？")
+                        .setNegativeButton("取消", null).setPositiveButton("移除") { _, _ ->
+                            stopSound()
+                            File(importedDir(), selected.id + ".xml").delete()
+                            io.execute { TakeStore(host, selected).delete() }
+                            scores.removeAt(choice)
+                            choice = 0
+                            saveInt("score", 0)
+                            take = null; report = null; speed = prefs.getInt(song.id, song.tempo)
+                            show()
+                        }.show()
+                }, 0.7f)
+            }
+            body.put(manage, top = 8)
+        }
+
+        // Practice switches (BPM / Metronome / Anti-interference)
+        if (!reviewMode) {
+            val controls = host.stack(true)
+            controls.cell(host.action("$speed BPM", White, Blue, 14, Stroke, 11) { pickSpeed(true) }, 0.95f)
+            controls.cell(
+                host.action(
+                    if (clickEnabled) "节拍：开" else "节拍：关",
+                    if (clickEnabled) Navy else White,
+                    if (clickEnabled) White else Ink,
+                    14, Stroke, 11
+                ) {
+                    if (!recording && !saving) {
+                        clickEnabled = !clickEnabled
+                        prefs.edit().putBoolean("guide", clickEnabled).apply()
+                        show()
+                    }
+                },
+                1f
+            )
+            controls.cell(
+                host.action(
+                    if (rehearsal) "🛡 抗干扰开" else "🛡 抗干扰关",
+                    if (rehearsal) Green else White,
+                    if (rehearsal) White else Ink,
+                    14, Stroke, 11
+                ) {
+                    if (!recording && !saving) {
+                        rehearsal = !rehearsal
+                        prefs.edit().putBoolean("rehearsal", rehearsal).apply()
+                        show()
+                    }
+                },
+                1.15f
+            )
+            body.put(controls, top = 8)
+        }
+
+        // Review KPI cards & Most Disastrous Passage Card
+        if (reviewMode && report != null) {
+            val result = report!!
+            val grade = rating(selected, result)
+            val kpiRow = host.stack(true)
+            fun kpiCard(title: String, value: String, color: Int): LinearLayout {
+                return host.stack().apply {
+                    background = host.panel(White, 14, Stroke)
+                    pad(8, 10)
+                    put(host.label(title, 12, Muted, true))
+                    put(host.label(value, 22, color, true), top = 2)
+                }
+            }
+            val scoreColor = when {
+                grade.intonation == null -> Muted
+                grade.intonation >= 85 -> Green
+                grade.intonation >= 65 -> Amber
+                else -> Red
+            }
+            kpiRow.cell(kpiCard("音准得分", grade.intonation?.let { "${it}分" } ?: "待定", scoreColor))
+            kpiRow.cell(kpiCard("节奏稳定", grade.rhythm?.let { "$it%" } ?: "—", Navy))
+            kpiRow.cell(kpiCard("音符匹配", "${grade.matched}/${grade.evaluated}", Blue))
+            body.put(kpiRow, top = 10)
+
+            trouble(selected, result, take!!.samples.size)?.let { p ->
+                val dCard = host.stack().apply {
+                    background = host.panel(RedSoft, 16, Color.rgb(246, 201, 195))
+                    pad(12, 12)
+                }
+                dCard.put(
+                    host.label(
+                        "🔥 最需改进乐段：第 ${selected.number(p.index)}–${selected.number(p.last)} 小节",
+                        15, Red, true
+                    )
+                )
+                dCard.put(
+                    host.label("平均偏差 ${p.avgAbsCents}¢ · ${p.badCount}/${p.totalCount} 个音超出 ±10¢", 13, Muted),
+                    top = 3
+                )
+                val dBtns = host.stack(true)
+                dBtns.cell(host.action("🔁 循环重播此段", Red, White, 14, radius = 11) {
+                    if (playing) { output.stop(); playEnded() } else loop(p)
+                }, 1.15f)
+                if (drill == null) {
+                    val slowBpm = max(30, (speed * 0.75).roundToInt())
+                    dBtns.cell(host.action("🐢 ${slowBpm} BPM 慢练", White, Blue, 14, Stroke, 11) {
+                        startRange(selected.notes[p.index].bar, selected.notes[p.last].bar, true)
+                    }, 1f)
+                }
+                dCard.put(dBtns, top = 10)
+                body.put(dCard, top = 10)
             }
         }
-        body.put(title,h=54)
-        if(drill!=null){
-            body.put(host.action("返回全曲 · 此段录音只在本次保留",White,Blue,16){
-                if(!recording&&!saving){
-                    stopSound();drill=null;take=null;report=null;reviewMode=false
-                    speed=prefs.getInt(song.id,song.tempo);show()
+
+        // Staff sheet panel
+        val paper = host.stack().apply { background = host.panel(White, 18, Stroke); pad(6, 10) }
+        val step = if (selected.id == "Ode") 2 else 1
+        if (selected.id == "D") paper.put(host.label("第一小节不揉弦，第二小节自然揉弦", 14, Muted))
+        val maxBar = max(selected.widths.size, selected.notes.last().bar)
+        for (bar in 1..maxBar step step) {
+            val staff = Staff(host, selected, bar, font) { idx ->
+                if (reviewMode) replay(idx)
+                else if (!recording) {
+                    val n = selected.notes[idx]
+                    output.reference(hz(n.key.toDouble(), ref)) {}
+                    message("示范音：${name(n.key)} (${solfege(n.key)})")
                 }
-            },top=8)
-        }else if(!reviewMode){
-            val manage=host.stack(true)
-            manage.cell(host.action("导入乐谱",White,Blue,16){
-                if(!saving&&!recording)host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
-                    addCategory(Intent.CATEGORY_OPENABLE);type="*/*"
-                },52)
-            })
-            manage.cell(host.action("练习日历",White,Navy,16){if(!saving&&!recording)journal()})
-            manage.cell(host.action("选小节",White,Navy,16){chooseRange()},.8f)
-            if(selected.widths.isNotEmpty())manage.cell(host.action("移除",White,Red,16){
-                if(!saving&&!recording)AlertDialog.Builder(host).setMessage("移除这份乐谱和对应录音？")
-                    .setNegativeButton("取消",null).setPositiveButton("移除"){_,_->
-                        stopSound();java.io.File(imported(),selected.id+".xml").delete()
-                        io.execute {TakeStore(host,selected).delete()}
-                        scores.removeAt(choice);choice=0;save("score",0);take=null;report=null;speed=prefs.getInt(song.id,song.tempo);show()
-                    }.show()
-            },.65f)
-            body.put(manage,top=8)
-        }
-        if(reviewMode&&rating(selected,report!!).intonation!=null) trouble(selected,report!!,take!!.samples.size)?.let{p->
-            body.put(host.action("循环听偏差集中段   ·   第 ${selected.number(p.index)}–${selected.number(p.last)} 小节",Navy,White,16){
-                if(playing){output.stop();playEnded()}else loop(p)
-            },h=52,top=10)
-            if(drill==null)body.put(host.action("抽出这段慢练 · "+max(30,(speed*.75).roundToInt())+" BPM",White,Blue,17){
-                startRange(selected.notes[p.index].bar,selected.notes[p.last].bar,true)
-            },top=6)
-        }
-        val controls=host.stack(true)
-        if(!reviewMode) {
-            controls.cell(host.action("$speed BPM",White,Blue){pickSpeed(true)})
-            controls.cell(host.action(if(clickEnabled)"节拍开" else "节拍关",if(clickEnabled)Navy else White,
-                if(clickEnabled)White else Ink){
-                if(!recording&&!saving){
-                    clickEnabled=!clickEnabled
-                    prefs.edit().putBoolean("guide",clickEnabled).apply()
-                    show()
-                }
-            })
-            body.put(controls,top=10)
-        }
-        val paper=host.stack().apply{background=host.panel(White,18,Stroke);pad(6,9)}
-        val step=if(selected.id=="Ode")2 else 1
-        if(selected.id=="D")paper.put(host.label("第一小节不揉弦，第二小节自然揉弦",16,Muted))
-        for(bar in 1..max(selected.widths.size,selected.notes.last().bar) step step) {
-            val staff=Staff(host,selected,bar,font){index->replay(index)}
-            if(reviewMode)staff.report=report
+            }
+            if (reviewMode) staff.report = report
             rowViews.add(staff)
-            paper.put(staff,h=((contentWidth-12)*(if(selected.widths.isNotEmpty()) .43 else if(reviewMode) .34 else .25)).roundToInt())
+            val ratio = if (selected.widths.isNotEmpty()) 0.43 else if (reviewMode) 0.34 else 0.25
+            paper.put(staff, h = ((contentWidth - 12) * ratio).roundToInt())
         }
-        body.put(paper,top=12)
-        status=host.label("",16,Muted,true)
-        footer.put(status)
-        if(reviewMode) {
-            val result=report!!
-            val grade=rating(selected,result)
-            status.text=(grade.intonation?.let{"音准 $it 分"}?:"匹配不足，暂不评分")+
-                (grade.rhythm?.let{"  ·  节奏 $it%"}?:"")+"  ·  匹配 "+grade.matched+"/"+selected.notes.size
-            body.put(host.label("蓝色偏低    绿色 ±10 音分内    红色偏高",16,Ink),top=14)
-            body.put(host.label("点音符回听    ? 表示待确认",16,Muted),top=9)
-            if(result.extras>0)body.put(host.label("另有 ${result.extras} 段未匹配",16,Muted),top=8)
-            body.put(host.action("删除本次录音",Paper,Red){
+        body.put(paper, top = 10)
+
+        if (reviewMode) {
+            body.put(host.label("蓝偏低  ·  绿 ±10¢ 准确  ·  红偏高  ·  点音符单音回听", 13, Muted), top = 10)
+            body.put(host.action("删除本次录音", Paper, Red, 14, radius = 11) {
                 AlertDialog.Builder(host).setTitle("删除这段录音及复盘？")
-                    .setNegativeButton("取消",null).setPositiveButton("删除"){_,_->
-                        stopSound();reviewMode=false;report=null;take=null
-                        io.execute {TakeStore(host,selected).delete()}
+                    .setNegativeButton("取消", null).setPositiveButton("删除") { _, _ ->
+                        stopSound(); reviewMode = false; report = null; take = null
+                        io.execute { TakeStore(host, selected).delete() }
                         show()
                     }.show()
-            },top=10)
-            val row=host.stack(true)
-            row.cell(host.action("返回乐谱",White,Navy){stopSound();reviewMode=false;show()})
-            startStop=host.action("播放录音",Green){
-                if(playing) {output.stop();playEnded()} else replay(null)
+            }, top = 8)
+        }
+
+        // Footer status + complete recording/review controls
+        val statusRow = host.stack(true)
+        status = host.label("", 14, Muted, true)
+        statusRow.cell(status, 1.8f)
+        livePitchBadge = host.label("", 14, Green, true).apply { visibility = GONE }
+        statusRow.cell(livePitchBadge!!, 1f)
+        footer.put(statusRow)
+
+        if (reviewMode) {
+            val result = report!!
+            val grade = rating(selected, result)
+            status.text = (grade.intonation?.let { "音准 ${it}分" } ?: "已复盘") +
+                (grade.rhythm?.let { " · 节奏 $it%" } ?: "") + " · 点音符回听"
+            val row = host.stack(true)
+            row.cell(host.action("返回练琴", White, Navy, 15, Stroke, 12) { stopSound(); reviewMode = false; show() })
+            startStop = host.action("▶ 播放整段", Green, White, 15, radius = 12) {
+                if (playing) { output.stop(); playEnded() } else replay(null)
             }
-            row.cell(startStop!!)
-            footer.put(row,top=8)
+            row.cell(startStop!!, 1.2f)
+            footer.put(row, top = 6)
         } else {
-            status.text=when {
-                saving -> "正在复盘…"
-                clickEnabled -> "预备四拍 · 建议戴耳机"
-                else -> "自由速度 · 录音后按完成"
+            status.text = when {
+                saving -> "正在复盘分析…"
+                clickEnabled -> "预备四拍 · 实时音高跟谱 · 建议戴耳机"
+                else -> "自由速度音高实时跟谱 · 随时可暂停或完成"
             }
-            val row=host.stack(true)
-            val previous=host.action("上次复盘",White,Navy){
-                if(take!=null && !recording && !saving){reviewMode=true;show()}
+            val row = host.stack(true)
+            val previous = host.action("上次复盘", White, Navy, 15, Stroke, 12) {
+                if (take != null && !recording && !saving) { reviewMode = true; show() }
             }
-            previous.visibility=if(take!=null&&!saving) VISIBLE else GONE
-            row.cell(previous)
-            startStop=host.action("开始录音",Green,White,19){
-                if(recording)finishTake()
-                else if(!saving)requireMic {
-                    if(take==null)beginTake()
-                    else AlertDialog.Builder(host).setTitle("完成后替换本曲上次录音？")
-                        .setNegativeButton("取消",null).setPositiveButton("开始"){_,_->beginTake()}.show()
-                }
+            previous.visibility = if (take != null && !saving) VISIBLE else GONE
+            row.cell(previous, 0.9f)
+
+            pauseBtn = host.action("⏸ 暂停", AmberSoft, Amber, 15, radius = 12) { togglePauseTake() }.apply { visibility = GONE }
+            row.cell(pauseBtn!!, 0.95f)
+
+            discardBtn = host.action("↺ 重录", RedSoft, Red, 15, radius = 12) { discardTake() }.apply { visibility = GONE }
+            row.cell(discardBtn!!, 0.85f)
+
+            startStop = host.action("● 开始录音", Green, White, 16, radius = 12) {
+                if (recording) finishTake()
+                else if (!saving) requireMic { beginTake() }
             }
-            row.cell(startStop!!,1.45f,h=54)
-            footer.put(row,top=8)
-            if(take==null && !saving && drill==null) {
-                val start=startStop!!
-                start.isEnabled=false
+            row.cell(startStop!!, 1.25f, h = 50)
+            footer.put(row, top = 6)
+
+            if (take == null && !saving && drill == null) {
+                val start = startStop!!
+                start.isEnabled = false
                 io.execute {
-                    val saved=TakeStore(host,selected).read()
-                    val result=saved?.let {review(selected,it.frames,it.ref)}
-                    post {if(here==token && !recording && !saving && !closed) {
-                        start.isEnabled=true
-                        if(saved!=null){take=saved;report=result;previous.visibility=VISIBLE}
-                    }}
+                    val saved = TakeStore(host, selected).read()
+                    val result = saved?.let { review(selected, it.frames, it.ref) }
+                    post {
+                        if (here == token && !recording && !saving && !closed) {
+                            start.isEnabled = true
+                            if (saved != null) {
+                                take = saved; report = result; previous.visibility = VISIBLE
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-    private fun focusNote(i:Int){
-        if(i==guideIndex && i>=0)return
-        guideIndex=i
-        rowViews.forEach { row->
-            row.selected=i;row.invalidate()
-            if(row.contains(i) && recording) {
-                val top=(row.parent as View).top+row.top
-                if(top<scroll.scrollY || top+row.height>scroll.scrollY+scroll.height)
-                    scroll.smoothScrollTo(0,(top-host.dp(12)).coerceAtLeast(0))
+
+    private fun focusNote(i: Int) {
+        if (i == guideIndex && i >= 0) return
+        guideIndex = i
+        rowViews.forEach { row ->
+            row.selected = i
+            row.invalidate()
+            if (row.contains(i) && recording) {
+                val top = (row.parent as View).top + row.top
+                if (top < scroll.scrollY || top + row.height > scroll.scrollY + scroll.height) {
+                    scroll.smoothScrollTo(0, (top - host.dp(24)).coerceAtLeast(0))
+                }
             }
         }
     }
-    private var repeatToken=0
-    private fun playEnded(){
+
+    private fun playEnded() {
         repeatToken++
-        playing=false;awake()
-        startStop?.text="播放录音"
+        playing = false
+        awake()
+        startStop?.text = "▶ 播放整段"
         focusNote(-1)
     }
-    private fun replay(index:Int?){
-        val saved=take?:return
-        val item=index?.let {report?.pairs?.get(it)}
-        if(index!=null && item==null){message("这处没有可靠的录音匹配");return}
-        val from=item?.let {max(0,it.first-RATE/10)}?:0
-        val to=item?.let {min(saved.samples.size,it.end+RATE/6)}?:saved.samples.size
-        playing=true;awake();startStop?.text="停止播放"
-        focusNote(index?:-1)
-        if(index!=null && item!=null) {
-            val n=song.notes[index]
-            val delta=report!!.delta(index,n)!!
-            status.text="第 ${song.number(index)} 小节  ${name(n.key)}   "+if(abs(delta)>50)"待确认"
-                else (if(delta>0)"+" else "")+"$delta 音分"
+
+    private fun replay(index: Int?) {
+        val saved = take ?: return
+        val item = index?.let { report?.pairs?.get(it) }
+        if (index != null && item == null) { message("该音暂无可靠匹配录音"); return }
+        val from = item?.let { max(0, it.first - RATE / 10) } ?: 0
+        val to = item?.let { min(saved.samples.size, it.end + RATE / 6) } ?: saved.samples.size
+        playing = true
+        awake()
+        startStop?.text = "⏹ 停止播放"
+        focusNote(index ?: -1)
+        if (index != null && item != null) {
+            val n = song.notes[index]
+            val delta = report!!.delta(index, n)!!
+            status.text = "第 ${song.number(index)} 小节 ${name(n.key)}(${solfege(n.key)}) " +
+                if (abs(delta) > 50) "待确认" else "${if (delta > 0) "+" else ""}$delta¢"
         }
-        output.replay(saved.samples,from,to) {ok->
+        output.replay(saved.samples, from, to) { ok ->
             playEnded()
-            if(!ok)message("无法播放录音")
+            if (!ok) message("无法播放录音")
         }
     }
-    private fun beginTake(){
-        if(!active||recording||saving)return
-        recording=true;awake();guideIndex=-1
-        status.announceForAccessibility("开始录音")
-        startStop?.apply{text="完成录音";background=host.panel(Red,15)}
-        status.text="准备录音…"
-        scroll.scrollTo(0,0)
-        val selected=song
-        val button=startStop
-        input.start(ref,speed,true,{
-            if(clickEnabled)output.click(speed,if(selected.pulseCount==4)4 else 1,{}, {message("节拍播放失败，仍在录音")})
-        },{ f->
-            val sec=max(0.0,f.sample.toDouble()/RATE)
-            val beat=sec*speed/60-4
-            if(clickEnabled && beat<0)status.text="预备   ${ceil(-beat).toInt()}"
-            else {
-                if(clickEnabled)focusNote(selected.notes.indexOfLast { it.start<=beat })
-                val s=sec.toInt()
-                val duration="%02d:%02d".format(s/60,s%60)
-                status.text=if(clickEnabled && beat>=selected.notes.last().start+selected.notes.last().length)
-                    "谱面结束 · 可完成录音" else "录音中   $duration"
+
+    private fun beginTake() {
+        if (!active || recording || saving) return
+        recording = true
+        pausedRec = false
+        awake()
+        guideIndex = -1
+        val selected = song
+        follower = ScoreFollower(selected.notes, speed, clickEnabled)
+        input.rehearsal = rehearsal
+        input.calibration = ref
+        input.targetMode = -1
+
+        startStop?.apply { text = "✓ 完成复盘"; background = host.panel(Blue, 12) }
+        pauseBtn?.apply { visibility = VISIBLE; text = "⏸ 暂停" }
+        discardBtn?.visibility = VISIBLE
+        livePitchBadge?.visibility = VISIBLE
+        status.text = "准备录音…"
+        scroll.scrollTo(0, 0)
+        focusNote(0)
+
+        val button = startStop
+        input.start(ref, speed, true, {
+            if (clickEnabled) output.click(speed, if (selected.pulseCount == 4) 4 else 1, {}, { message("节拍启动失败，仍在录音") })
+        }, { f ->
+            if (pausedRec) return@start
+            val sec = max(0.0, f.sample.toDouble() / RATE)
+            val s = sec.toInt()
+            val duration = "%02d:%02d".format(s / 60, s % 60)
+            if (clickEnabled && sec * speed / 60.0 < 4.0) {
+                status.text = "预备拍 ${ceil(4.0 - sec * speed / 60.0).toInt()}"
+            } else {
+                status.text = "录音中 $duration"
             }
-        },{ saved->
-            if(closed || (startStop!==button && !saving))return@start
+
+            if (f.freq > 0 && !f.noisy) {
+                val m = midi(f.freq, ref)
+                val k = m.roundToInt()
+                val c = ((m - k) * 100).roundToInt()
+                livePitchBadge?.text = "${name(k)} ${solfege(k)} ${if (c >= 0) "+" else ""}${c}¢"
+                livePitchBadge?.setTextColor(if (abs(c) <= 10) Green else if (c > 0) Red else Blue)
+            } else if (f.noisy) {
+                livePitchBadge?.text = "NOISY"
+                livePitchBadge?.setTextColor(Amber)
+            }
+
+            val curIdx = follower?.update(f, ref, sec) ?: -1
+            if (curIdx >= 0) focusNote(curIdx)
+        }, { saved ->
+            if (closed || (startStop !== button && !saving)) return@start
             output.stop()
-            recording=false;saving=true;awake()
-            val offset=if(clickEnabled) (4.0*60/saved.bpm*RATE).toInt()-RATE/8 else 0
-            val analysis=saved.frames.map { if(it.sample<offset)it.copy(freq=0.0) else it }
-            val data=saved.copy(frames=analysis)
+            recording = false
+            pausedRec = false
+            saving = true
+            awake()
+            val offset = if (clickEnabled) (4.0 * 60 / saved.bpm * RATE).toInt() - RATE / 8 else 0
+            val analysis = saved.frames.map { if (it.sample < offset) it.copy(freq = 0.0) else it }
+            val data = saved.copy(frames = analysis)
             io.execute {
-                val result=review(selected,analysis,saved.ref)
-                val valid=result.pairs.any {it!=null}
-                val written=valid && (selected.id=="drill" || runCatching {TakeStore(host,selected).write(data)}.isSuccess)
+                val result = review(selected, analysis, saved.ref)
+                val valid = result.pairs.any { it != null }
+                val written = valid && (selected.id == "drill" || runCatching { TakeStore(host, selected).write(data) }.isSuccess)
                 post {
-                    if(!closed) {
-                        saving=false
-                        if(valid) {
-                            val day="day-"+java.time.LocalDate.now()
-                            val entry=java.time.LocalTime.now().toString().take(5)+"  "+(if(selected.id=="drill")scores[choice].title+" " else "")+selected.title+"  "+data.samples.size/RATE+" 秒"
-                            prefs.edit().putString(day,((prefs.getString(day,"").orEmpty()+"\n"+entry).trim()).takeLast(3000)).apply()
-                            take=data;report=result;reviewMode=true
-                            if(!written)message("保存失败，本次只能临时回听")
-                        } else message("未检测到稳定琴音，保留原录音")
+                    if (!closed) {
+                        saving = false
+                        if (valid) {
+                            val grade = rating(selected, result)
+                            recordPracticeSession(selected, data.samples.size / RATE, grade.intonation, grade.rhythm)
+                            take = data
+                            report = result
+                            reviewMode = true
+                            if (!written) message("保存失败，本次仅供临时回听")
+                        } else {
+                            message("未检测到足够清晰的小提琴声，保留上次录音")
+                        }
                         show()
                     }
                 }
             }
-        },{
-            if(closed)return@start
-            recording=false;saving=false;output.stop();show();message("无法录音，请检查麦克风")
+        }, {
+            if (closed) return@start
+            recording = false; pausedRec = false; saving = false; output.stop(); show(); message("无法录音，请检查麦克风")
         })
     }
-    private fun finishTake(){
-        output.stop();input.stopListening();recording=false;saving=true
-        status.text="正在复盘…";startStop?.isEnabled=false;awake()
+
+    private fun togglePauseTake() {
+        if (!recording) return
+        pausedRec = !pausedRec
+        input.setPause(pausedRec)
+        if (pausedRec) {
+            output.stop()
+            pauseBtn?.text = "▶ 继续"
+            status.text = "已暂停 · 可继续拉琴、放弃或完成复盘"
+        } else {
+            pauseBtn?.text = "⏸ 暂停"
+            if (clickEnabled) output.click(speed, if (song.pulseCount == 4) 4 else 1, {}, {})
+            status.text = "继续录音中…"
+        }
+    }
+
+    private fun discardTake() {
+        if (!recording) return
+        output.stop()
+        input.cancelRecording()
+        recording = false
+        pausedRec = false
+        saving = false
+        awake()
+        message("已放弃本次录音")
+        show()
+    }
+
+    private fun finishTake() {
+        output.stop()
+        input.stopListening()
+        recording = false
+        pausedRec = false
+        saving = true
+        status.text = "正在复盘分析…"
+        startStop?.isEnabled = false
+        pauseBtn?.isEnabled = false
+        discardBtn?.isEnabled = false
+        awake()
+    }
+
+    // ==================== TAB 4: 现代月历练习日历 ====================
+    private fun recordPracticeSession(selected: Score, seconds: Int, scoreVal: Int?, rhythmVal: Int?) {
+        val today = LocalDate.now().toString()
+        val key = "day-$today"
+        val title = if (selected.id == "drill") "${scores[choice].title} ${selected.title}" else selected.title
+        val scoreStr = scoreVal?.let { " · 音准 ${it}分" } ?: ""
+        val rhythmStr = rhythmVal?.let { " · 节奏 $it%" } ?: ""
+        val entry = "${LocalTime.now().toString().take(5)}  $title · ${seconds}秒$scoreStr$rhythmStr"
+        val updated = ((prefs.getString(key, "").orEmpty() + "\n" + entry).trim()).takeLast(4000)
+        val prevSec = prefs.getInt("sec-$today", 0)
+        val prevCnt = prefs.getInt("cnt-$today", 0)
+        val edit = prefs.edit()
+            .putString(key, updated)
+            .putInt("sec-$today", prevSec + seconds)
+            .putInt("cnt-$today", prevCnt + 1)
+        if (scoreVal != null) {
+            val prevScoreSum = prefs.getInt("scsum-$today", 0)
+            val prevScoreCnt = prefs.getInt("sccnt-$today", 0)
+            edit.putInt("scsum-$today", prevScoreSum + scoreVal).putInt("sccnt-$today", prevScoreCnt + 1)
+        }
+        edit.apply()
+    }
+
+    private fun calendarPage() {
+        // Compute monthly stats & per-day counts
+        val counts = mutableMapOf<LocalDate, Int>()
+        var monthDays = 0
+        var monthSec = 0
+        var scoreSum = 0
+        var scoreCnt = 0
+        for (d in 1..calMonth.lengthOfMonth()) {
+            val dt = calMonth.atDay(d)
+            val ds = dt.toString()
+            val cnt = prefs.getInt("cnt-$ds", 0)
+            val hasLegacy = !prefs.getString("day-$ds", "").isNullOrBlank()
+            val eff = max(cnt, if (hasLegacy) 1 else 0)
+            if (eff > 0) {
+                counts[dt] = eff
+                monthDays++
+            }
+            monthSec += prefs.getInt("sec-$ds", 0)
+            scoreSum += prefs.getInt("scsum-$ds", 0)
+            scoreCnt += prefs.getInt("sccnt-$ds", 0)
+        }
+
+        // Top 3 KPI summary cards
+        val statsRow = host.stack(true)
+        fun statCard(label: String, value: String, color: Int) = host.stack().apply {
+            background = host.panel(White, 14, Stroke); pad(8, 10)
+            put(host.label(label, 12, Muted, true))
+            put(host.label(value, 20, color, true), top = 2)
+        }
+        statsRow.cell(statCard("本月打卡", "${monthDays} 天", Green))
+        statsRow.cell(statCard("累计时长", "${max(0, (monthSec + 30) / 60)} 分钟", Blue))
+        statsRow.cell(statCard("平均音准", if (scoreCnt > 0) "${scoreSum / scoreCnt}分" else "—", Navy))
+        body.put(statsRow)
+
+        // Calendar grid card
+        val calCard = host.stack().apply { background = host.panel(White, 18, Stroke); pad(12, 12) }
+        val nav = host.stack(true)
+        nav.put(host.action("‹ 上月", CardSoft, Ink, 14, Stroke, 10) { calMonth = calMonth.minusMonths(1); show() }, w = 72)
+        nav.cell(host.label("${calMonth.year} 年 ${calMonth.monthValue} 月", 17, Ink, true))
+        nav.put(host.action("下月 ›", CardSoft, Ink, 14, Stroke, 10) { calMonth = calMonth.plusMonths(1); show() }, w = 72)
+        calCard.put(nav)
+
+        val grid = MonthCalendarView(host) { date ->
+            calSelected = date
+            show()
+        }.apply { bind(calMonth, calSelected, counts) }
+        calCard.put(grid, h = 276, top = 8)
+        body.put(calCard, top = 12)
+
+        // Selected day details + note card
+        val dayKey = calSelected.toString()
+        val detailCard = host.stack().apply { background = host.panel(White, 18, Stroke); pad(14, 14) }
+        val headRow = host.stack(true)
+        headRow.cell(
+            host.label(
+                "$dayKey${if (calSelected == LocalDate.now()) "（今天）" else ""} 练习记录",
+                16, Ink, true
+            ).apply { gravity = Gravity.START }
+        )
+        headRow.put(host.action("清空当天", RedSoft, Red, 13, radius = 9) {
+            AlertDialog.Builder(host).setMessage("清空 $dayKey 的练习记录和笔记？")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空") { _, _ ->
+                    prefs.edit()
+                        .remove("day-$dayKey").remove("day-$dayKey-note")
+                        .remove("sec-$dayKey").remove("cnt-$dayKey")
+                        .remove("scsum-$dayKey").remove("sccnt-$dayKey")
+                        .apply()
+                    show()
+                }.show()
+        }, w = 82)
+        detailCard.put(headRow)
+
+        val logText = prefs.getString("day-$dayKey", "").orEmpty()
+        if (logText.isBlank()) {
+            detailCard.put(host.label("当天暂无录音记录，练琴复盘后会自动打卡。", 14, Muted), top = 10)
+        } else {
+            for (line in logText.lines().reversed()) {
+                val item = host.label(line, 14, Ink).apply {
+                    gravity = Gravity.START
+                    background = host.panel(CardSoft, 10, Stroke)
+                    pad(10, 8)
+                }
+                detailCard.put(item, top = 8)
+            }
+        }
+
+        val noteInput = EditText(host).apply {
+            hint = "记下今天拉了哪些段落、音准/换把心得…"
+            setText(prefs.getString("day-$dayKey-note", ""))
+            minLines = 3
+            maxLines = 5
+            background = host.panel(CardSoft, 12, Stroke)
+            pad(12, 10)
+        }
+        detailCard.put(noteInput, top = 12)
+        detailCard.put(host.action("保存当日笔记", Blue, White, 15, radius = 12) {
+            prefs.edit().putString("day-$dayKey-note", noteInput.text.toString()).apply()
+            message("已保存 $dayKey 练琴笔记")
+        }, top = 10)
+        body.put(detailCard, top = 12)
     }
 }

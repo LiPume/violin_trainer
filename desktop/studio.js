@@ -1,374 +1,1050 @@
 "use strict";
-function readMusicXML(xml,file){
-  if(/<!ENTITY/i.test(xml))throw Error("外部实体");
-  const doc=new DOMParser().parseFromString(xml,"application/xml");
-  if(doc.querySelector("parsererror,backup,forward,chord,grace,transpose")||doc.querySelectorAll("score-partwise > part").length!==1)
-    throw Error("需要单声部实音谱");
-  const rows=[];
-  let divisions=1,key=0,meter="4/4",r;
-  const text=(el,q)=>el.querySelector(q)?.textContent.trim();
-  const bars=Array.from(doc.querySelectorAll("part > measure"));
-  if(!bars.length||bars.length>300)throw Error("请分段导入");
-  for(const [j,bar] of bars.entries()){
-    divisions=Number(text(bar,"divisions")||divisions);
-    key=Number(text(bar,"fifths")??key);
-    if(text(bar,"beats"))meter=text(bar,"beats")+"/"+text(bar,"beat-type");
-    if(!(divisions>0)||!Number.isInteger(key)||Math.abs(key)>7||!Array.from($("meter").options).some(o=>o.value===meter))
-      throw Error("不支持的拍号或调号");
-    const items=Array.from(bar.querySelectorAll("note"));
-    if(!r||r.key!==key||r.meter!==meter||r.count>=3||r.notes.length+items.length>28){
-      r={key,meter,count:0,notes:[],fit:[[100,10]],l:0,r:800,g:10,y:100};
-      rows.push(r);
-    }
-    const active={};
-    for(const [i,el] of items.entries()){
-      const rest=!!el.querySelector("rest");
-      const letter=text(el,"step"),oct=Number(text(el,"octave")),alt=Number(text(el,"alter")||0);
-      const step=rest?4:oct*7+"CDEFGAB".indexOf(letter)-30;
-      if(!rest&&(!letter||!"CDEFGAB".includes(letter)||!Number.isInteger(step)||step< -10||step>24||![-1,0,1].includes(alt)))
-        throw Error("超出音域");
-      const tuple=Number(text(el,"actual-notes")||0);
-      const len=12*Number(text(el,"duration"))/divisions*(tuple===3?1.5:tuple===5?1.25:1);
-      const snapped=Score.lengths.find(([n])=>Math.abs(n-len)<.035)?.[0];
-      if(![0,3,5].includes(tuple)||!snapped||(snapped===60&&!rest))throw Error("不支持的时值");
-      const n={step,rest,cut:i===0&&r.count>0,len:snapped,tuple,tie:!!el.querySelector('tie[type="start"]')};
-      if(!rest&&Score.alter(n,key,active)!==alt){n.acc=alt;active[step]=alt}
-      r.notes.push(n);
-    }
-    if(!items.length)throw Error("空小节");
-    r.count++;
-  }
-  const piece=text(doc,"work-title")||file.name.replace(/\.[^.]+$/,"");
-  return {id:"xml-"+file.name+file.size+file.lastModified,name:file.name,piece:piece.slice(0,100),
-    digital:true,w:800,h:200,key:rows[0].key,meter:rows[0].meter,rows,firstBar:Number(bars[0].getAttribute("number"))||1};
-}
 
-// Keep one local recording per starting page. Only restore when the material matches.
-function takeStore(id,value){
-  return new Promise((resolve,reject)=>{
-    const req=indexedDB.open("xianyin.audio",1);
-    req.onerror=()=>reject(req.error);
-    req.onupgradeneeded=()=>req.result.createObjectStore("takes");
-    req.onsuccess=()=>{
-      const conn=req.result;
-      const tx=conn.transaction("takes",value===undefined?"readonly":"readwrite");
-      const store=tx.objectStore("takes");
-      const op=value===undefined?store.get(id):value===null?store.delete(id):store.put(value,id);
-      tx.oncomplete=()=>{conn.close();resolve(op.result)};
-      tx.onabort=()=>{conn.close();reject(tx.error)};
+function takeStore(id, value) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("xianyin.audio", 1);
+    req.onerror = () => reject(req.error);
+    req.onupgradeneeded = () => req.result.createObjectStore("takes");
+    req.onsuccess = () => {
+      const conn = req.result;
+      const tx = conn.transaction("takes", value === undefined ? "readonly" : "readwrite");
+      const store = tx.objectStore("takes");
+      const op = value === undefined ? store.get(id) : value === null ? store.delete(id) : store.put(value, id);
+      tx.oncomplete = () => {
+        conn.close();
+        resolve(op.result);
+      };
+      tx.onabort = () => {
+        conn.close();
+        reject(tx.error);
+      };
     };
   });
 }
-function removeAudio(p){return takeStore(p.id,null).catch(()=>toast("本地录音清除失败"))}
-$("scale").onclick=()=>{
-  const p={id:"scale-d",name:"音阶",piece:"D 大调音阶",digital:true,w:800,h:200,key:2,meter:"4/4",firstBar:1,
-    rows:[{key:2,meter:"4/4",fit:[[100,10]],l:0,r:800,g:10,y:100,done:true,
-      notes:[-1,0,1,2,3,4,5,6,5,4,3,2,1,0,-1].map((step,i)=>({step,len:i===14?24:12,cut:i>0&&i%4===0}))}]};
-  pages.push(p);save(p);openPage(p);
+
+function removeAudio(p) {
+  return takeStore(p.id, null).catch(() => toast("本地录音清除失败"));
+}
+window.removeAudio = removeAudio;
+
+$("scale").onclick = () => {
+  const existing = pages.find((p) => p.id === "scale-d");
+  if (existing) {
+    openPage(existing);
+    switchView("practice");
+    return;
+  }
+  const p = {
+    id: "scale-d",
+    name: "音阶",
+    piece: "D 大调音阶",
+    digital: true,
+    w: 800,
+    h: 200,
+    key: 2,
+    meter: "4/4",
+    firstBar: 1,
+    rows: [
+      {
+        key: 2,
+        meter: "4/4",
+        fit: [[100, 10]],
+        l: 0,
+        r: 800,
+        g: 10,
+        y: 100,
+        done: true,
+        notes: [-1, 0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0, -1].map((step, i) => ({
+          step,
+          len: i === 14 ? 24 : 12,
+          cut: i > 0 && i % 4 === 0,
+        })),
+      },
+    ],
+  };
+  pages.push(p);
+  save(p);
+  openPage(p);
+  switchView("practice");
 };
 
-(()=>{
-  const studio=$("studio"),player=$("player"),feedback=$("feedback");
-  const detector=PitchDetector.forFloat32Array(2048);
-  const now=()=>{const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-")};
-  function logDay(day){
-    try{return JSON.parse(localStorage.getItem("practice-"+day)||'{"sessions":[],"note":""}')}
-    catch{return {sessions:[],note:""}}
-  }
-  function saveDay(day,value){
-    try{localStorage.setItem("practice-"+day,JSON.stringify(value));return true}
-    catch{toast("当前环境不支持本地保存");return false}
-  }
-  function loadDay(){
-    const d=logDay($("practiceDate").value);
-    $("sessions").textContent=d.sessions.join("\n")||"当天暂无记录";
-    $("memo").value=d.note;
-  }
-  $("diary").onclick=()=>{$("practiceDate").value=now();loadDay();$("journal").showModal()};
-  $("practiceDate").onchange=loadDay;
-  $("saveDay").onclick=()=>{
-    const day=$("practiceDate").value;if(!day)return;
-    const d=logDay(day);d.note=$("memo").value;
-    if(saveDay(day,d))$("journal").close();else $("sessions").textContent="当前环境无法保存";
-  };
-  $("clearDay").onclick=()=>{if(confirm("清空当天练习记录和笔记？")&&saveDay($("practiceDate").value,{sessions:[],note:""}))loadDay()};
+(() => {
+  const player = $("player");
+  const feedback = $("feedback");
+  const mpmDetector = PitchDetector.forFloat32Array(2048);
 
-  let ctx,stream,rec,interval,clicker,url,loop,targets=[],glyphs=[],tools=false,session=0,fromBar=1,focusRows=null,barSources=[],playToken=0;
-  const val=(id,lo,hi)=>Math.max(lo,Math.min(hi,Number($(id).value)));
-  const bpm=()=>val("tempo",30,240),a4=()=>val("reference",400,480);
-  function audio(){
-    if(!ctx)ctx=new AudioContext();
-    if(ctx.state==="suspended")ctx.resume();
+  const formatDate = (d) =>
+    [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+  const todayStr = () => formatDate(new Date());
+
+  function logDay(day) {
+    try {
+      return JSON.parse(localStorage.getItem("practice-" + day) || '{"sessions":[],"stats":[],"note":""}');
+    } catch {
+      return { sessions: [], stats: [], note: "" };
+    }
+  }
+
+  function saveDay(day, value) {
+    try {
+      localStorage.setItem("practice-" + day, JSON.stringify(value));
+      return true;
+    } catch {
+      toast("当前环境不支持本地保存");
+      return false;
+    }
+  }
+
+  // ---- Practice Studio State ----
+  let ctx = null;
+  let stream = null;
+  let rec = null;
+  let analyser = null;
+  let followRaf = null;
+  let clicker = null;
+  let url = null;
+  let loop = null;
+  let targets = [];
+  let glyphs = [];
+  let barSources = [];
+  let fromBar = 1;
+  let focusRows = null;
+  let session = 0;
+  let playToken = 0;
+
+  let isRec = false;
+  let isPaused = false;
+  let recDiscarded = false;
+  let clickOn = false;
+  let antiNoise = localStorage.getItem("xy.practiceAnti") === "1";
+  let recChunks = [];
+  let activeElapsedSec = 0;
+  let resumeAnchor = 0;
+  let currentHighlightIdx = -1;
+  let follower = null;
+  let livePitchEngine = null;
+  let liveHpf = null;
+
+  const val = (id, lo, hi) => Math.max(lo, Math.min(hi, Number($(id)?.value || lo)));
+  const bpm = () => val("tempo", 30, 240);
+  const a4 = () => window.tunerApp?.a4 || val("globalA4", 400, 480);
+
+  function audio() {
+    if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (ctx.state === "suspended") ctx.resume();
     return ctx;
   }
-  function stopClicks(){clearInterval(clicker);clicker=null;$("tick").textContent="开节拍"}
-  $("tick").onclick=()=>{
-    if(clicker){stopClicks();return}
-    const c=audio();
-    const tick=()=>{
-      const o=c.createOscillator(),g=c.createGain();
-      o.frequency.value=1050;g.gain.setValueAtTime(.12,c.currentTime);g.gain.exponentialRampToValueAtTime(.0001,c.currentTime+.04);
-      o.connect(g).connect(c.destination);o.start();o.stop(c.currentTime+.05);
+
+  function playNotePreview(midiKey) {
+    const c = audio();
+    const freq = Practice.midiToHz(midiKey, a4());
+    const now = c.currentTime;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.55);
+    g.connect(c.destination);
+    [
+      [1, 0.72],
+      [2, 0.2],
+      [3, 0.08],
+    ].forEach(([h, w]) => {
+      const o = c.createOscillator();
+      const hg = c.createGain();
+      o.frequency.value = freq * h;
+      hg.gain.value = w;
+      o.connect(hg).connect(g);
+      o.start(now);
+      o.stop(now + 0.58);
+    });
+  }
+
+  function syncPracticeSwitches() {
+    $("tick").textContent = clickOn ? "节拍：开" : "节拍：关";
+    $("tick").classList.toggle("active", clickOn);
+    $("practiceAntiNoise").textContent = antiNoise ? "🛡 抗干扰：开" : "🛡 抗干扰：关";
+    $("practiceAntiNoise").classList.toggle("verified", antiNoise);
+  }
+  syncPracticeSwitches();
+
+  function stopClicks() {
+    clearInterval(clicker);
+    clicker = null;
+  }
+
+  function startClicks() {
+    stopClicks();
+    const c = audio();
+    let beatIdx = 0;
+    const tick = () => {
+      if (isPaused) return;
+      const accent = beatIdx % 4 === 0;
+      beatIdx++;
+      const o = c.createOscillator();
+      const g = c.createGain();
+      o.frequency.value = accent ? 1420 : 980;
+      g.gain.setValueAtTime(accent ? 0.16 : 0.1, c.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + 0.035);
+      o.connect(g).connect(c.destination);
+      o.start();
+      o.stop(c.currentTime + 0.045);
     };
-    tick();clicker=setInterval(tick,60000/bpm());$("tick").textContent="停节拍";
-  };
-  $("tempo").onchange=()=>{if(clicker){stopClicks();$("tick").click()}};
-  function stopInput(){
-    clearInterval(interval);interval=null;
-    if(rec&&rec.state==="recording")rec.stop();
-    rec=null;stream?.getTracks().forEach(t=>t.stop());stream=null;
-    $("mic").textContent=tools?"开始调音":"开始录音";
-    $("pickBars").disabled=$("scope").disabled=$("loadTake").disabled=$("reference").disabled=false;
+    tick();
+    clicker = setInterval(tick, 60000 / bpm());
   }
-  function clearPlayer(){
-    playToken++;player.pause();loop=null;player.removeAttribute("src");
-    if(url)URL.revokeObjectURL(url);url=null;
-    $("listening").hidden=true;$("repeat").textContent="循环偏差段";
-    $("repeat").onclick=$("again").onclick=null;
-  }
-  const signature=()=>JSON.stringify([a4(),targets.map(n=>[n.key,n.beat,n.bar,n.length])]);
-function allRows(){
-    const list=[];
-    for(const pg of piecePages())for(const r of pg.rows){
-      const ms=Score.measures(pg,r);
-      list.push({pg,r,ms});
+
+  $("tick").onclick = () => {
+    clickOn = !clickOn;
+    syncPracticeSwitches();
+    if (isRec) {
+      if (clickOn && !isPaused) startClicks();
+      else stopClicks();
     }
-    let bar=piecePages()[0].firstBar||1;
-    for(const entry of list){entry.start=bar;bar+=entry.ms.length;entry.end=bar-1}
+  };
+
+  $("practiceAntiNoise").onclick = () => {
+    antiNoise = !antiNoise;
+    localStorage.setItem("xy.practiceAnti", antiNoise ? "1" : "0");
+    syncPracticeSwitches();
+  };
+
+  $("tempo").onchange = () => {
+    if (clicker && !isPaused) startClicks();
+  };
+
+  function setRecControls(recording, paused = false) {
+    isRec = recording;
+    isPaused = paused;
+    $("mic").hidden = recording;
+    $("loadTake").hidden = recording;
+    $("recentTake").hidden = recording || $("recentTake").dataset.available !== "1";
+    $("pauseRec").hidden = !recording;
+    $("discardRec").hidden = !recording;
+    $("finishRec").hidden = !recording;
+    $("liveBanner").hidden = !recording;
+    $("pickBars").disabled = recording;
+    $("scope").disabled = recording;
+    if (recording) {
+      $("pauseRec").textContent = paused ? "▶ 继续录音" : "⏸ 暂停";
+      $("recDot").classList.toggle("paused", paused);
+    }
+  }
+
+  function clearFollowHighlight() {
+    if (currentHighlightIdx >= 0 && targets[currentHighlightIdx]) {
+      for (const s of targets[currentHighlightIdx].slots) glyphs[s]?.classList.remove("following");
+    }
+    currentHighlightIdx = -1;
+  }
+
+  function highlightFollowNote(idx) {
+    if (idx === currentHighlightIdx) return;
+    clearFollowHighlight();
+    if (idx < 0 || !targets[idx]) return;
+    currentHighlightIdx = idx;
+    const note = targets[idx];
+    let firstEl = null;
+    for (const s of note.slots) {
+      const g = glyphs[s];
+      if (g) {
+        g.classList.add("following");
+        firstEl ??= g;
+      }
+    }
+    if (firstEl) {
+      const rect = firstEl.getBoundingClientRect();
+      const vh = window.innerHeight;
+      if (rect.top < 150 || rect.bottom > vh - 100) {
+        firstEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+  }
+
+  function stopLiveFollowLoop() {
+    cancelAnimationFrame(followRaf);
+    followRaf = null;
+    stopClicks();
+    clearFollowHighlight();
+  }
+
+  function stopActiveAudio() {
+    playToken++;
+    player.pause();
+    loop = null;
+    stopClicks();
+    if (isRec) {
+      recDiscarded = true;
+      stopLiveFollowLoop();
+      if (rec && rec.state !== "inactive") rec.stop();
+      rec = null;
+      stream?.getTracks().forEach((t) => t.stop());
+      stream = null;
+      setRecControls(false, false);
+    }
+  }
+
+  function clearPlayer() {
+    playToken++;
+    player.pause();
+    loop = null;
+    player.removeAttribute("src");
+    if (url) URL.revokeObjectURL(url);
+    url = null;
+    $("reviewDeck").hidden = true;
+    $("disasterCard").hidden = true;
+    $("repeat").textContent = "🔁 循环重播此段";
+    $("repeat").onclick = $("again").onclick = null;
+  }
+
+  const signature = () => JSON.stringify([a4(), targets.map((n) => [n.key, n.beat, n.bar, n.length])]);
+
+  function allRows() {
+    const list = [];
+    for (const pg of piecePages()) {
+      for (const r of pg.rows) {
+        const ms = Score.measures(pg, r);
+        list.push({ pg, r, ms });
+      }
+    }
+    let bar = piecePages()[0]?.firstBar || 1;
+    for (const entry of list) {
+      entry.start = bar;
+      bar += entry.ms.length;
+      entry.end = bar - 1;
+    }
     return list;
   }
-  function choose(start,end,label){
-    session++;focusRows={start,end};
-    $("scope").lastElementChild.hidden=false;
-    $("scope").lastElementChild.textContent=label+" "+start+"–"+end;
-    $("scope").value="focus";render();studio.scrollTop=0;
+
+  function choose(start, end, label) {
+    session++;
+    focusRows = { start, end };
+    const opt = $("scope").lastElementChild;
+    opt.hidden = false;
+    opt.textContent = label + " " + start + "–" + end;
+    $("scope").value = "focus";
+    renderPractice();
   }
-  $("pickBars").onclick=()=>{
-    const list=allRows(),lo=list[0].start,hi=list.at(-1).end;
-    $("availableBars").textContent=page.piece+" · 第 "+lo+"–"+hi+" 小节";
-    for(const input of [$("barFrom"),$("barTo")]){input.min=lo;input.max=hi;input.setCustomValidity("")}
-    $("barFrom").value=fromBar;$("barTo").value=fromBar+barSources.length-1;
+
+  $("pickBars").onclick = () => {
+    if (!page) return;
+    const list = allRows();
+    if (!list.length) return;
+    const lo = list[0].start;
+    const hi = list.at(-1).end;
+    $("availableBars").textContent = page.piece + " · 全曲第 " + lo + "–" + hi + " 小节";
+    for (const input of [$("barFrom"), $("barTo")]) {
+      input.min = lo;
+      input.max = hi;
+      input.setCustomValidity("");
+    }
+    $("barFrom").value = fromBar;
+    $("barTo").value = fromBar + Math.max(0, barSources.length - 1);
     $("shortcuts").replaceChildren();
-    for(const [a,b] of piecePages()[0].ranges||[]){
-      if(a<lo||b>hi)continue;
-      const item=button(a+"–"+b+" 小节",()=>{$("range").close();choose(a,b,"选段")});
-      item.type="button";$("shortcuts").append(item);
+    for (const [a, b] of piecePages()[0]?.ranges || []) {
+      if (a < lo || b > hi) continue;
+      const item = button(a + "–" + b + " 小节", () => {
+        $("range").close();
+        choose(a, b, "选段");
+      });
+      item.type = "button";
+      item.className = "btn sm";
+      $("shortcuts").append(item);
     }
     $("range").showModal();
   };
-  $("backToScore").onclick=()=>$("range").close();
-  $("rangeForm").oninput=()=>$("barTo").setCustomValidity("");
-  $("rangeForm").onsubmit=e=>{
+
+  $("backToScore").onclick = () => $("range").close();
+  $("rangeForm").oninput = () => $("barTo").setCustomValidity("");
+  $("rangeForm").onsubmit = (e) => {
     e.preventDefault();
-    const a=+$("barFrom").value,b=+$("barTo").value;
-    if(a>b){$("barTo").setCustomValidity("结束小节不能早于起始小节");$("barTo").reportValidity();return}
-    $("range").close();choose(a,b,"选段");
-  };
-  function showOriginal(active){
-    $("originalScore").hidden=!active;$("practiceScore").hidden=active;
-    $("toggleOriginal").textContent=active?"看电子谱":"看原谱";
-  }
-  $("toggleOriginal").onclick=()=>{showOriginal($("originalScore").hidden);studio.scrollTop=0};
-  function drawRange(){
-    const area=$("originalScore");area.replaceChildren();
-    const list=allRows(),scope=$("scope").value;
-    const selected=list.filter(o=>focusRows?o.start<=focusRows.end&&o.end>=focusRows.start:
-      scope==="all"||o.pg===page&&(scope==="page"||o.r===row()));
-    fromBar=focusRows?.start??selected[0].start;
-    const rows=[];
-    for(const {pg,r,ms,start,end} of selected){
-      const lo=Math.max(start,fromBar),hi=Math.min(end,focusRows?.end??end);
-      const sliced=ms.slice(lo-start,hi-start+1);
-      const key=sliced[0].key,meter=sliced[0].num+"/"+sliced[0].den;
-      const nr={key,meter,notes:sliced.flatMap((m,j)=>m.items.map(({n},i)=>({...n,cut:j>0&&i===0})))};
-      rows.push(nr);barSources.push(...sliced);
-      const wrap=document.createElement("section"),music=document.createElement("div"),label=document.createElement("strong");
-      label.textContent="第 "+lo+(hi===lo?"":"–"+hi)+" 小节";
-      wrap.append(label,music);$("practiceScore").append(wrap);
-      engrave(music,nr,null,pg);music.style.minWidth="0";
-      glyphs.push(...music.querySelectorAll("g.abcjs-note,g.abcjs-rest"));
-      if(!pg.digital&&pg.src){
-        const section=document.createElement("section"),box=document.createElement("div"),img=new Image(),tag=document.createElement("strong");
-        const b=sourceBox(pg,r);
-        tag.textContent="原谱 "+start+"–"+end+" 小节"+(start!==lo||end!==hi?"　练习 "+lo+"–"+hi:"");
-        Object.assign(box.style,{aspectRatio:b.w+"/"+b.h,overflow:"hidden",position:"relative",maxWidth:"1280px",margin:"auto",background:"#fff"});
-        Object.assign(img.style,{position:"absolute",maxWidth:"none",width:100*pg.w/b.w+"%",left:-100*b.x/b.w+"%",top:-100*b.y/b.h+"%"});
-        img.alt=tag.textContent;img.src=pg.src;box.append(img);section.append(tag,box);area.append(section);
-      }
+    const a = +$("barFrom").value;
+    const b = +$("barTo").value;
+    if (a > b) {
+      $("barTo").setCustomValidity("结束小节不能早于起始小节");
+      $("barTo").reportValidity();
+      return;
     }
-    $("toggleOriginal").hidden=area.children.length!==rows.length;
-    if($("toggleOriginal").hidden)showOriginal(false);
-    targets=Practice.plan({...page,firstBar:fromBar},rows);
-  }
-  $("exportStats").onclick=()=>{
-    try{
-      const sessions=[];
-      for(const k of Object.keys(localStorage).filter(k=>/^practice-\d{4}-\d\d-\d\d$/.test(k)).sort()){
-        sessions.push(...(logDay(k.slice(9)).stats||[]));
-      }
-      if(!sessions.length){$("sessions").textContent="暂无可导出的数据，请先完成一次录音复盘";return}
-      const payload=JSON.stringify({format:"xianyin.practice.1",sessions},null,2);
-      const native=window.webkit?.messageHandlers?.saveScore;
-      const name="Xianyin-"+now()+".json";
-      if(native){native.postMessage({name,stats:payload});return}
-      const a=document.createElement("a");a.download=name;a.href=URL.createObjectURL(new Blob([payload],{type:"application/json"}));
-      a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);
-    }catch{$("sessions").textContent="未能读取本机练习数据"}
+    $("range").close();
+    choose(a, b, "选段");
   };
 
-  function render(check=true){
-    $("recentTake").hidden=true;clearPlayer();glyphs=[];targets=[];
+  function showOriginal(active) {
+    $("originalScore").hidden = !active;
+    $("toggleOriginal").classList.toggle("active", active);
+    $("toggleOriginal").textContent = active ? "隐藏原谱" : "原谱对照";
+  }
+  $("toggleOriginal").onclick = () => showOriginal($("originalScore").hidden);
+
+  function renderPractice(checkSaved = true) {
+    if (!page) return;
+    clearPlayer();
+    clearFollowHighlight();
+    glyphs = [];
+    targets = [];
+    barSources = [];
+    $("recentTake").hidden = true;
+    $("recentTake").dataset.available = "0";
     $("practiceScore").replaceChildren();
-    if(tools){feedback.textContent="请拉一个长音";return}
-    barSources=[];
-    drawRange();
-    const token=session,version=signature();
-    if(check&&$("scope").value!=="focus")takeStore(page.id).then(last=>{
-      if(last&&last.signature===version&&version===signature()&&session===token&&studio.open&&!stream&&!url){
-        $("recentTake").hidden=false;
-        $("recentTake").onclick=()=>analyse(last.blob,++session,true);
+    $("originalScore").replaceChildren();
+    showOriginal(false);
+
+    const list = allRows();
+    if (!list.length) return;
+    const scopeVal = $("scope").value;
+    const selected = list.filter((o) =>
+      focusRows
+        ? o.start <= focusRows.end && o.end >= focusRows.start
+        : scopeVal === "all" || (o.pg === page && (scopeVal === "page" || o.r === row()))
+    );
+    if (!selected.length) return;
+
+    fromBar = focusRows?.start ?? selected[0].start;
+    const rows = [];
+    const origArea = $("originalScore");
+
+    for (const { pg, r, ms, start, end } of selected) {
+      const lo = Math.max(start, fromBar);
+      const hi = Math.min(end, focusRows?.end ?? end);
+      const sliced = ms.slice(lo - start, hi - start + 1);
+      const key = sliced[0].key;
+      const meter = sliced[0].num + "/" + sliced[0].den;
+      const nr = {
+        key,
+        meter,
+        notes: sliced.flatMap((m, j) => m.items.map(({ n }, i) => ({ ...n, cut: j > 0 && i === 0 }))),
+      };
+      rows.push(nr);
+      barSources.push(...sliced);
+
+      const wrap = document.createElement("section");
+      const music = document.createElement("div");
+      const label = document.createElement("strong");
+      label.textContent = "第 " + lo + (hi === lo ? "" : "–" + hi) + " 小节";
+      wrap.append(label, music);
+      $("practiceScore").append(wrap);
+      engrave(music, nr, null, pg);
+      music.style.minWidth = "0";
+      glyphs.push(...music.querySelectorAll("g.abcjs-note,g.abcjs-rest"));
+
+      if (!pg.digital && pg.src) {
+        const sec = document.createElement("section");
+        const box = document.createElement("div");
+        const img = new Image();
+        const tag = document.createElement("strong");
+        const b = sourceBox(pg, r);
+        tag.textContent = "原谱 第 " + start + "–" + end + " 小节";
+        Object.assign(box.style, {
+          aspectRatio: b.w + "/" + b.h,
+          overflow: "hidden",
+          position: "relative",
+          maxWidth: "1200px",
+          margin: "auto",
+          background: "#fff",
+          borderRadius: "10px",
+        });
+        Object.assign(img.style, {
+          position: "absolute",
+          maxWidth: "none",
+          width: (100 * pg.w) / b.w + "%",
+          left: (-100 * b.x) / b.w + "%",
+          top: (-100 * b.y) / b.h + "%",
+        });
+        img.src = pg.src;
+        box.append(img);
+        sec.append(tag, box);
+        origArea.append(sec);
       }
-    }).catch(()=>{});
-    feedback.textContent="第 "+fromBar+"–"+(fromBar+barSources.length-1)+" 小节 · "+targets.length+" 个目标音 · 可自由速度练习，打拍请戴耳机";
-  }
-  function open(isTools){
-    session++;tools=isTools;focusRows=null;
-    showOriginal(false);$("pickBars").hidden=$("toggleOriginal").hidden=tools;
-    $("studioName").textContent=tools?"调音与节拍":page.piece;
-    $("scope").lastElementChild.hidden=true;$("scope").value="row";$("scope").hidden=$("loadTake").hidden=tools;
-    $("mic").textContent=tools?"开始调音":"开始录音";
-    studio.classList.toggle("tuner",tools);
-    studio.showModal();studio.scrollTop=0;render();
-  }
-  $("study").onclick=()=>open(false);$("tools").onclick=()=>open(true);
-  $("scope").onchange=()=>{session++;focusRows=null;$("scope").lastElementChild.hidden=true;render()};
-  $("exitStudio").onclick=()=>studio.close();
-  studio.onclose=()=>{session++;stopClicks();stopInput();clearPlayer()};
-  window.addEventListener("pagehide",()=>{session++;stopInput();stopClicks();clearPlayer()});
-  $("discard").onclick=async()=>{
-    const token=++session;
-    if($("scope").value!=="focus"){
-      try{await takeStore(page.id,null)}catch{feedback.textContent="本地录音清除失败";return}
     }
-    if(token===session){render(false);feedback.textContent="本次录音已清除，练习日历保留"}
+
+    $("toggleOriginal").hidden = origArea.children.length === 0;
+    targets = Practice.plan({ ...page, firstBar: fromBar }, rows);
+
+    // Pre-practice note click -> play warm reference violin tone!
+    for (const n of targets) {
+      for (const s of n.slots) {
+        const g = glyphs[s];
+        if (!g) continue;
+        g.onclick = () => {
+          playNotePreview(n.key);
+          feedback.textContent = `示范音：第 ${n.bar} 小节 · ${n.label} (${n.solfege}) · ${Practice.midiToHz(n.key, a4()).toFixed(1)} Hz`;
+        };
+      }
+    }
+
+    const toBar = fromBar + barSources.length - 1;
+    $("practicePieceTitle").textContent = page.piece;
+    $("practiceSubMeta").textContent = `第 ${fromBar}–${toBar} 小节 · ${targets.length} 个音符 · 点击音符可听标准示范音`;
+    feedback.textContent = "准备就绪：点「开始录音练琴」即可实时音高跟谱（无需节拍器也能自动跟随），支持随时暂停、放弃重录或中途完成复盘。";
+
+    const tok = session;
+    const version = signature();
+    if (checkSaved && $("scope").value !== "focus") {
+      takeStore(page.id)
+        .then((last) => {
+          if (last && last.signature === version && tok === session && !isRec && !url) {
+            $("recentTake").hidden = false;
+            $("recentTake").dataset.available = "1";
+            $("recentTake").onclick = () => analyse(last.blob, ++session, true);
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  $("scope").onchange = () => {
+    session++;
+    focusRows = null;
+    $("scope").lastElementChild.hidden = true;
+    renderPractice();
   };
-  player.ontimeupdate=()=>{if(loop&&player.currentTime>=loop[1]){player.currentTime=loop[0];player.play()}};
-  player.onended=()=>{if(loop){player.currentTime=loop[0];player.play()}};
-  function listen(lo,hi,repeat){
-    const seq=++playToken;
-    loop=repeat?[lo,hi]:null;$("repeat").textContent=repeat?"停止循环":"循环偏差段";
-    player.currentTime=lo;player.play();
-    if(!repeat){
-      const once=()=>{
-        if(seq!==playToken||loop||player.paused||player.currentTime<lo)return;
-        if(player.currentTime>=hi)player.pause();else requestAnimationFrame(once);
+
+  $("clearReview").onclick = () => {
+    session++;
+    renderPractice();
+  };
+
+  $("discard").onclick = async () => {
+    const tok = ++session;
+    if ($("scope").value !== "focus") {
+      try {
+        await takeStore(page.id, null);
+      } catch {
+        feedback.textContent = "本地录音清除失败";
+        return;
+      }
+    }
+    if (tok === session) {
+      renderPractice(false);
+      toast("本次录音已删除，练习日历记录已保留");
+    }
+  };
+
+  player.ontimeupdate = () => {
+    if (loop && player.currentTime >= loop[1]) {
+      player.currentTime = loop[0];
+      player.play();
+    }
+  };
+  player.onended = () => {
+    if (loop) {
+      player.currentTime = loop[0];
+      player.play();
+    }
+  };
+
+  function listen(lo, hi, repeat) {
+    const seq = ++playToken;
+    loop = repeat ? [lo, hi] : null;
+    $("repeat").textContent = repeat ? "⏹ 停止循环重播" : "🔁 循环重播此段";
+    player.currentTime = lo;
+    player.play();
+    if (!repeat) {
+      const once = () => {
+        if (seq !== playToken || loop || player.paused || player.currentTime < lo) return;
+        if (player.currentTime >= hi) player.pause();
+        else requestAnimationFrame(once);
       };
       requestAnimationFrame(once);
     }
   }
-  function report(result,duration,restored){
-    const {pairs,good,tuned,worst,rhythm,score}=result;
-    const average=good.reduce((sum,n)=>sum+n.db,0)/Math.max(1,good.length);
-    const summary=(score==null?"匹配不足，暂不打分":"音准 "+score+" 分")+" · 匹配 "+good.length+"/"+targets.length+
-      (rhythm==null?"":" · 节奏稳定 "+rhythm+"%");
-    feedback.textContent=summary+" · 点音符回听";
-    showOriginal(false);
-    for(const n of pairs)for(const i of n.slots){
-      const g=glyphs[i];if(!g)continue;
-      const d=n.cents, known=Math.abs(d)<=50;
-      const color=!known?"#97a3b3":Math.abs(d)<=10?"#007760":d>0?"#c44532":"#2d5fc3";
-      g.setAttribute("fill",color);g.querySelectorAll("path").forEach(p=>p.setAttribute("fill",color));
-      g.onclick=()=>{
-        feedback.textContent="第 "+n.bar+" 小节 · "+n.label+" · "+(known?(d>0?"+":"")+d+" 音分 · 相对响度 "+Math.round(n.db-average)+" dB":"匹配不确定")+"　"+summary;
-        if(n.start!=null)listen(Math.max(0,n.start-.09),n.end+.15,false);
-      };
-    }
-    $("repeat").disabled=$("again").disabled=!worst;
-    if(worst){
-      const [a,b]=worst,lo=Math.max(0,a.start-.7),hi=Math.min(duration,b.end+.7);
-      feedback.textContent=summary+" · 建议慢练第 "+a.bar+"–"+b.bar+" 小节";
-      $("repeat").onclick=()=>{if(loop){loop=null;player.pause();$("repeat").textContent="循环偏差段"}else listen(lo,hi,true)};
-      $("again").onclick=()=>{
-        $("tempo").value=Math.max(30,Math.round(bpm()*.75));stopClicks();
-        choose(a.bar,b.bar,"慢练");
-        feedback.textContent="慢练第 "+a.bar+"–"+b.bar+" 小节 · "+bpm()+" BPM · 再次录音仅评这一段";
-      };
-    }
-    if($("scope").value==="focus")feedback.textContent+=" · 选段录音仅本次回听";
-    if(restored)return;
-    const day=logDay(now());
-    const toBar=fromBar+barSources.length-1;
-    (day.stats??=[]).push({time:new Date().toISOString(),piece:page.piece,fromBar,toBar,referenceHz:a4(),tempoSetting:bpm(),
-      durationSec:Math.round(duration*10)/10,targets:targets.length,matched:good.length,
-      played:pairs.filter(n=>n.start!=null).length+result.extra,score,rhythm,
-      suggested:worst?.map(n=>n.bar)??null,
-      deviations:good.map(n=>[n.bar,Math.round(n.start*1000),n.cents])});
-    day.sessions.push(new Date().toTimeString().slice(0,5)+"  "+page.piece+" "+fromBar+"–"+toBar+" 小节 · "+Math.round(duration)+" 秒 · "+summary);
-    if(!saveDay(now(),day))feedback.textContent+=" · 日历未保存";
-  }
-  async function analyse(blob,token,restored=false){
-    if(token!==session||!studio.open)return;
-    stopClicks();render(false);feedback.textContent="正在分析录音…";
-    try{
-      const c=audio(),decoded=await c.decodeAudioData(await blob.arrayBuffer());
-      if(token!==session||!studio.open)return;
-      if(decoded.duration>305)throw Error("单次最多五分钟");
-      let samples=decoded.getChannelData(0),rate=decoded.sampleRate;
-      if(rate!==48000){
-        const offline=new OfflineAudioContext(1,Math.ceil(decoded.duration*48000),48000);
-        const src=offline.createBufferSource();src.buffer=decoded;src.connect(offline.destination);src.start();
-        samples=(await offline.startRendering()).getChannelData(0);rate=48000;
-        if(token!==session||!studio.open)return;
+
+  function showReview(result, duration, restored) {
+    const { pairs, good, worst, worstMeta, rhythm, score, evaluatedCount, partial } = result;
+    const average = good.reduce((sum, n) => sum + n.db, 0) / Math.max(1, good.length);
+    $("reviewDeck").hidden = false;
+
+    $("kpiIntonation").textContent = score == null ? "—" : score + " 分";
+    $("kpiIntonation").style.color =
+      score == null ? "var(--muted)" : score >= 85 ? "var(--jade)" : score >= 65 ? "var(--warn)" : "var(--coral)";
+    $("kpiIntonationSub").textContent = score == null ? "有效匹配不足，建议重录或开抗干扰" : "±10 音分内合格比例";
+    $("kpiRhythm").textContent = rhythm == null ? "—" : rhythm + "%";
+    $("kpiMatched").textContent = `${good.length} / ${evaluatedCount}`;
+    $("kpiMatchedSub").textContent = partial ? `已中途复盘前 ${evaluatedCount} 音（共 ${targets.length} 音）` : "点击下方音符可单音回听";
+
+    const summary =
+      (score == null ? "匹配不足" : `音准 ${score} 分`) +
+      ` · 匹配 ${good.length}/${evaluatedCount}` +
+      (rhythm == null ? "" : ` · 节奏 ${rhythm}%`);
+    feedback.textContent = summary + " · 点击任意音符回听该音表现";
+
+    for (const n of pairs) {
+      for (const i of n.slots) {
+        const g = glyphs[i];
+        if (!g) continue;
+        const d = n.cents;
+        const known = d != null && Math.abs(d) <= 50;
+        const color = !known ? "#97a3b3" : Math.abs(d) <= 10 ? "#0e8a6a" : d > 0 ? "#d9483b" : "#2563eb";
+        g.setAttribute("fill", color);
+        g.querySelectorAll("path").forEach((p) => p.setAttribute("fill", color));
+        g.onclick = () => {
+          feedback.textContent =
+            `第 ${n.bar} 小节 · ${n.label} (${n.solfege}) · ` +
+            (known ? `${d > 0 ? "+" : ""}${d} 音分 · 相对响度 ${Math.round(n.db - average)} dB` : "未匹配或偏差较大");
+          if (n.start != null) listen(Math.max(0, n.start - 0.1), n.end + 0.16, false);
+        };
       }
-      const played=Practice.events(samples,rate,a4(),detector);
-      url=URL.createObjectURL(blob);player.src=url;$("listening").hidden=false;
-      report(Practice.align(targets,played),decoded.duration,restored);
-      if(!restored&&played.length&&$("scope").value!=="focus")takeStore(page.id,{signature:signature(),blob}).catch(()=>{
-        if(token===session)feedback.textContent+=" · 录音仅供本次回听";
-      });
-    }catch(err){if(token===session)feedback.textContent="请检查文件，使用五分钟以内的录音。"+err.message}
+    }
+
+    if (worst && worstMeta) {
+      const [a, b] = worst;
+      const lo = Math.max(0, a.start - 0.7);
+      const hi = Math.min(duration, b.end + 0.75);
+      $("disasterCard").hidden = false;
+      $("disasterTitle").textContent = `第 ${worstMeta.fromBar}–${worstMeta.toBar} 小节`;
+      $("disasterDesc").textContent = `平均偏差 ${worstMeta.avgAbsCents}¢ · ${worstMeta.badCount}/${worstMeta.noteCount} 个音超出 ±10¢`;
+      $("repeat").onclick = () => {
+        if (loop) {
+          loop = null;
+          player.pause();
+          $("repeat").textContent = "🔁 循环重播此段";
+        } else {
+          listen(lo, hi, true);
+        }
+      };
+      $("again").onclick = () => {
+        $("tempo").value = Math.max(30, Math.round(bpm() * 0.75));
+        choose(a.bar, b.bar, "慢练");
+        toast(`已抽出第 ${a.bar}–${b.bar} 小节降速至 ${bpm()} BPM 慢练`);
+      };
+    } else {
+      $("disasterCard").hidden = true;
+    }
+
+    if (restored) return;
+    const day = logDay(todayStr());
+    const toBar = fromBar + barSources.length - 1;
+    (day.stats ??= []).push({
+      time: new Date().toISOString(),
+      piece: page.piece,
+      fromBar,
+      toBar,
+      referenceHz: a4(),
+      tempoSetting: bpm(),
+      durationSec: Math.round(duration * 10) / 10,
+      targets: evaluatedCount,
+      matched: good.length,
+      played: pairs.filter((n) => n.start != null).length + result.extra,
+      score,
+      rhythm,
+      suggested: worstMeta ? [worstMeta.fromBar, worstMeta.toBar] : null,
+      deviations: good.map((n) => [n.bar, Math.round(n.start * 1000), n.cents]),
+    });
+    day.sessions.push(
+      `${new Date().toTimeString().slice(0, 5)}  ${page.piece} 第 ${fromBar}–${toBar} 小节 · ${Math.round(duration)} 秒 · ${summary}`
+    );
+    saveDay(todayStr(), day);
   }
-  $("loadTake").onclick=()=>$("audioFile").click();
-  $("audioFile").onchange=e=>{
-    const file=e.target.files[0];e.target.value="";
-    if(file&&file.size<=60000000)analyse(file,++session);
-    else feedback.textContent="请选择小于 60 MB 的录音";
+
+  async function analyse(blob, tok, restored = false) {
+    if (tok !== session) return;
+    stopClicks();
+    renderPractice(false);
+    feedback.textContent = antiNoise ? "正在使用抗干扰近场引擎分析录音…" : "正在分析录音与音准偏差…";
+    try {
+      const c = audio();
+      const decoded = await c.decodeAudioData(await blob.arrayBuffer());
+      if (tok !== session) return;
+      if (decoded.duration > 305) throw Error("单次录音不超过 5 分钟");
+      let samples = decoded.getChannelData(0);
+      let rate = decoded.sampleRate;
+      if (rate !== 48000) {
+        const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * 48000), 48000);
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        src.connect(offline.destination);
+        src.start();
+        samples = (await offline.startRendering()).getChannelData(0);
+        rate = 48000;
+        if (tok !== session) return;
+      }
+      const played = Practice.events(samples, rate, a4(), mpmDetector, antiNoise);
+      url = URL.createObjectURL(blob);
+      player.src = url;
+      showReview(Practice.align(targets, played), decoded.duration, restored);
+      if (!restored && played.length && $("scope").value !== "focus") {
+        takeStore(page.id, { signature: signature(), blob }).catch(() => {});
+      }
+    } catch (err) {
+      if (tok === session) feedback.textContent = "录音分析失败：" + err.message;
+    }
+  }
+
+  $("loadTake").onclick = () => $("audioFile").click();
+  $("audioFile").onchange = (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (file && file.size <= 80_000_000) analyse(file, ++session);
+    else toast("请选择 80 MB 以内的音频文件");
   };
-  $("mic").onclick=async()=>{
-    if(stream){stopInput();return}
-    const token=++session;
-    try{
-      const c=audio();$("mic").disabled=true;
-      const incoming=await navigator.mediaDevices.getUserMedia({audio:{autoGainControl:false,noiseSuppression:false,echoCancellation:false}});
-      if(token!==session||!studio.open){incoming.getTracks().forEach(t=>t.stop());return}
-      stream=incoming;
-      $("mic").textContent=tools?"停止调音":"完成录音";
-      $("pickBars").disabled=$("scope").disabled=$("loadTake").disabled=$("reference").disabled=true;
-      if(tools){
-        const analyser=c.createAnalyser();analyser.fftSize=2048;
-        c.createMediaStreamSource(stream).connect(analyser);
-        const samples=new Float32Array(2048),values=[];
-        interval=setInterval(()=>{
-          analyser.getFloatTimeDomainData(samples);
-          const [f,q]=detector.findPitch(samples,c.sampleRate);
-          if(q<.82||!(f>155&&f<2650)){values.length=0;feedback.textContent="—";return}
-          values.push(69+12*Math.log2(f/a4()));if(values.length>5)values.shift();
-          const midi=values.slice().sort((a,b)=>a-b)[values.length>>1],key=Math.round(midi),d=Math.round(100*(midi-key));
-          feedback.textContent=["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"][key%12]+(Math.floor(key/12)-1)+"　"+(d>0?"+":"")+d+" 音分";
-        },50);
-      }else{
-        render(false);const chunks=[];
-        rec=new MediaRecorder(stream);
-        rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
-        rec.onstop=()=>analyse(new Blob(chunks,{type:chunks[0]?.type||"audio/webm"}),token);
-        rec.start();const started=c.currentTime;
-        interval=setInterval(()=>{
-          const t=c.currentTime-started;
-          feedback.textContent="录音中 · "+Math.floor(t)+" 秒";
-          if(t>=300)stopInput();
-        },250);
+
+  // Start Recording with Live Score Following + Pause/Resume/Discard/Finish!
+  $("mic").onclick = async () => {
+    if (isRec || !page || !targets.length) return;
+    const tok = ++session;
+    try {
+      const c = audio();
+      $("mic").disabled = true;
+      const incoming = await navigator.mediaDevices.getUserMedia({
+        audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
+      });
+      if (tok !== session) {
+        incoming.getTracks().forEach((t) => t.stop());
+        return;
       }
-    }catch{stopInput();feedback.textContent="无法使用麦克风，请检查权限或导入已有录音"}
-    finally{$("mic").disabled=false}
+      renderPractice(false);
+      stream = incoming;
+      analyser = c.createAnalyser();
+      analyser.fftSize = 4096;
+      c.createMediaStreamSource(stream).connect(analyser);
+
+      recChunks = [];
+      recDiscarded = false;
+      activeElapsedSec = 0;
+      resumeAnchor = performance.now();
+      follower = new Practice.ScoreFollower(targets, { bpm: bpm(), clickEnabled: clickOn });
+      livePitchEngine = new Practice.NearFieldPitchEngine(c.sampleRate);
+      liveHpf = new Practice.ButterworthHPF4(c.sampleRate, 145);
+      const buf4096 = new Float32Array(4096);
+      const buf2048 = new Float32Array(2048);
+
+      rec = new MediaRecorder(stream);
+      rec.ondataavailable = (e) => {
+        if (e.data.size) recChunks.push(e.data);
+      };
+      rec.onstop = () => {
+        const blob = new Blob(recChunks, { type: recChunks[0]?.type || "audio/webm" });
+        stream?.getTracks().forEach((t) => t.stop());
+        stream = null;
+        analyser = null;
+        stopLiveFollowLoop();
+        setRecControls(false, false);
+        if (!recDiscarded && recChunks.length) {
+          analyse(blob, tok);
+        } else {
+          feedback.textContent = "已放弃本次录音，随时可重新开始。";
+        }
+      };
+
+      rec.start(200);
+      setRecControls(true, false);
+      if (clickOn) startClicks();
+      highlightFollowNote(0);
+
+      let lastTick = 0;
+      const followLoop = (ts) => {
+        if (!isRec || tok !== session) return;
+        if (!isPaused && ts - lastTick >= 35) {
+          lastTick = ts;
+          const elapsed = activeElapsedSec + (performance.now() - resumeAnchor) / 1000;
+          const mm = String(Math.floor(elapsed / 60)).padStart(2, "0");
+          const ss = String(Math.floor(elapsed % 60)).padStart(2, "0");
+
+          if (clickOn) {
+            const beat = (elapsed * bpm()) / 60 - 4;
+            $("liveStatusText").textContent =
+              beat < 0 ? `预备拍 ${Math.ceil(-beat)}` : `录音中 ${mm}:${ss}`;
+          } else {
+            $("liveStatusText").textContent = `录音中 ${mm}:${ss}`;
+          }
+
+          analyser.getFloatTimeDomainData(buf4096);
+          let freq = 0;
+          let rms = 0;
+          let noisy = false;
+
+          if (antiNoise) {
+            const res = livePitchEngine.analyze(buf4096, {
+              sr: c.sampleRate,
+              a4: a4(),
+              mode: -1,
+              trackLock: true,
+              isFullWindow: true,
+            });
+            freq = res.freq;
+            rms = res.rms;
+            noisy = res.noisy;
+          } else {
+            liveHpf.reset();
+            const filt = liveHpf.processBlock(buf4096.subarray(2048), buf2048);
+            let sq = 0;
+            for (let i = 0; i < filt.length; i++) sq += filt[i] * filt[i];
+            rms = Math.sqrt(sq / filt.length);
+            if (rms > 0.0016) {
+              const [f, q] = mpmDetector.findPitch(filt, c.sampleRate);
+              if (f >= 180 && f <= 2650 && q >= 0.8 && Number.isFinite(f)) freq = f;
+              else noisy = rms > 0.025;
+            }
+          }
+
+          $("liveNoisyPill").hidden = !noisy;
+          const info = freq > 0 ? Practice.describePitch(freq, a4(), -1) : null;
+          $("livePitchChip").textContent = info
+            ? `${info.name} · ${info.solfege} (${info.cents >= 0 ? "+" : ""}${info.cents}¢)`
+            : "—";
+
+          const curIdx = follower.update({ midi: info?.midi ?? null, rms, elapsedSec: elapsed });
+          if (curIdx >= 0) {
+            highlightFollowNote(curIdx);
+            const curN = targets[curIdx];
+            $("liveFollowHint").textContent = `跟谱：第 ${curN.bar} 小节 · ${curN.label} (${curIdx + 1}/${targets.length})`;
+          }
+
+          if (elapsed >= 300) {
+            $("finishRec").click();
+            return;
+          }
+        }
+        followRaf = requestAnimationFrame(followLoop);
+      };
+      followRaf = requestAnimationFrame(followLoop);
+    } catch {
+      toast("无法访问麦克风，请检查权限或导入已有录音");
+      setRecControls(false, false);
+    } finally {
+      $("mic").disabled = false;
+    }
+  };
+
+  $("pauseRec").onclick = () => {
+    if (!isRec || !rec) return;
+    if (!isPaused) {
+      activeElapsedSec += (performance.now() - resumeAnchor) / 1000;
+      if (rec.state === "recording") rec.pause();
+      stopClicks();
+      setRecControls(true, true);
+      $("liveStatusText").textContent = `已暂停 (${Math.floor(activeElapsedSec)} 秒) · 可随时继续或完成`;
+    } else {
+      resumeAnchor = performance.now();
+      if (rec.state === "paused") rec.resume();
+      if (clickOn) startClicks();
+      setRecControls(true, false);
+    }
+  };
+
+  $("discardRec").onclick = () => {
+    if (!isRec) return;
+    recDiscarded = true;
+    stopLiveFollowLoop();
+    if (rec && rec.state !== "inactive") rec.stop();
+    toast("已放弃本次录音");
+  };
+
+  $("finishRec").onclick = () => {
+    if (!isRec || !rec) return;
+    recDiscarded = false;
+    stopLiveFollowLoop();
+    if (rec.state !== "inactive") rec.stop();
+  };
+
+  // ---- Modern Monthly Practice Calendar ----
+  const nowDate = new Date();
+  let calYear = nowDate.getFullYear();
+  let calMonth = nowDate.getMonth();
+  let selectedDay = todayStr();
+
+  function allPracticeDays() {
+    const map = new Map();
+    for (const k of Object.keys(localStorage)) {
+      if (!/^practice-\d{4}-\d\d-\d\d$/.test(k)) continue;
+      const day = k.slice(9);
+      const data = logDay(day);
+      if ((data.sessions && data.sessions.length) || (data.stats && data.stats.length) || data.note) {
+        map.set(day, data);
+      }
+    }
+    return map;
+  }
+
+  function renderCalendar() {
+    const prefix = `${calYear}-${String(calMonth + 1).padStart(2, "0")}-`;
+    $("calMonthTitle").textContent = `${calYear} 年 ${calMonth + 1} 月`;
+    const allDays = allPracticeDays();
+
+    // Compute monthly stats
+    let monthDays = 0;
+    let monthSec = 0;
+    let scoreSum = 0;
+    let scoreCnt = 0;
+    let totalSessions = 0;
+
+    for (const [day, d] of allDays.entries()) {
+      const sCount = Math.max(d.sessions?.length || 0, d.stats?.length || 0);
+      totalSessions += sCount;
+      if (!day.startsWith(prefix)) continue;
+      if (sCount > 0) monthDays++;
+      for (const st of d.stats || []) {
+        monthSec += st.durationSec || 0;
+        if (st.score != null) {
+          scoreSum += st.score;
+          scoreCnt++;
+        }
+      }
+    }
+
+    $("calDays").textContent = monthDays + " 天";
+    $("calMinutes").textContent = Math.max(0, Math.round(monthSec / 60)) + " 分钟";
+    $("calAvgScore").textContent = scoreCnt ? Math.round(scoreSum / scoreCnt) + " 分" : "—";
+    $("calTotalSessions").textContent = totalSessions + " 次";
+
+    // Build month grid (Monday first)
+    const first = new Date(calYear, calMonth, 1);
+    const startPad = (first.getDay() + 6) % 7;
+    const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+    const grid = $("calGrid");
+    grid.replaceChildren();
+
+    for (let i = 0; i < startPad; i++) {
+      const blank = document.createElement("div");
+      blank.className = "cal-cell blank";
+      grid.append(blank);
+    }
+
+    const today = todayStr();
+    for (let d = 1; d <= daysInMonth; d++) {
+      const key = `${calYear}-${String(calMonth + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      const recDay = allDays.get(key);
+      const count = recDay ? Math.max(recDay.sessions?.length || 0, recDay.stats?.length || 0) : 0;
+      const cell = document.createElement("button");
+      cell.type = "button";
+      cell.className =
+        "cal-cell" +
+        (count > 0 ? " has-practice" : "") +
+        (key === today ? " today" : "") +
+        (key === selectedDay ? " selected" : "");
+      const num = document.createElement("span");
+      num.className = "cal-day-num";
+      num.textContent = String(d);
+      const badge = document.createElement("span");
+      badge.className = "cal-day-badge";
+      badge.textContent = count > 0 ? `${count} 次` : recDay?.note ? "有笔记" : "";
+      cell.append(num, badge);
+      cell.onclick = () => {
+        selectedDay = key;
+        renderCalendar();
+      };
+      grid.append(cell);
+    }
+
+    renderDayDetail(selectedDay);
+  }
+
+  function renderDayDetail(dayKey) {
+    $("calSelectedTitle").textContent = dayKey + (dayKey === todayStr() ? "（今天）" : "") + " 练习记录";
+    const d = logDay(dayKey);
+    const list = $("sessions");
+    list.replaceChildren();
+    if (d.stats && d.stats.length) {
+      for (const st of d.stats.slice().reverse()) {
+        const card = document.createElement("div");
+        card.className = "session-item";
+        const t = new Date(st.time).toTimeString().slice(0, 5);
+        card.innerHTML = `<div class="session-top"><strong>${st.piece} · 第 ${st.fromBar}–${st.toBar} 小节</strong><span class="session-score">${st.score != null ? "音准 " + st.score + " 分" : "已记录"}</span></div><div class="session-meta">${t} · ${Math.round(st.durationSec || 0)} 秒 · 匹配 ${st.matched}/${st.targets}${st.rhythm != null ? " · 节奏 " + st.rhythm + "%" : ""}${st.suggested ? ` · 重点复盘第 ${st.suggested[0]}–${st.suggested[1]} 小节` : ""}</div>`;
+        list.append(card);
+      }
+    } else if (d.sessions && d.sessions.length) {
+      for (const line of d.sessions.slice().reverse()) {
+        const card = document.createElement("div");
+        card.className = "session-item";
+        card.textContent = line;
+        list.append(card);
+      }
+    } else {
+      const empty = document.createElement("div");
+      empty.className = "muted-text";
+      empty.textContent = "当天还没有练习录音，练完一首后会自动记录在这里。";
+      list.append(empty);
+    }
+    $("memo").value = d.note || "";
+    $("memoSavedHint").textContent = "";
+  }
+
+  $("calPrevMonth").onclick = () => {
+    calMonth--;
+    if (calMonth < 0) {
+      calMonth = 11;
+      calYear--;
+    }
+    renderCalendar();
+  };
+  $("calNextMonth").onclick = () => {
+    calMonth++;
+    if (calMonth > 11) {
+      calMonth = 0;
+      calYear++;
+    }
+    renderCalendar();
+  };
+  $("calTodayBtn").onclick = () => {
+    const n = new Date();
+    calYear = n.getFullYear();
+    calMonth = n.getMonth();
+    selectedDay = todayStr();
+    renderCalendar();
+  };
+
+  $("saveDay").onclick = () => {
+    const d = logDay(selectedDay);
+    d.note = $("memo").value;
+    if (saveDay(selectedDay, d)) {
+      $("memoSavedHint").textContent = "已保存 ✓";
+      renderCalendar();
+    }
+  };
+
+  $("clearDay").onclick = () => {
+    if (!confirm(`确定清空 ${selectedDay} 的练习记录和笔记？`)) return;
+    if (saveDay(selectedDay, { sessions: [], stats: [], note: "" })) {
+      renderCalendar();
+      toast("已清空当天记录");
+    }
+  };
+
+  $("exportStats").onclick = () => {
+    try {
+      const sessions = [];
+      for (const k of Object.keys(localStorage)
+        .filter((k) => /^practice-\d{4}-\d\d-\d\d$/.test(k))
+        .sort()) {
+        sessions.push(...(logDay(k.slice(9)).stats || []));
+      }
+      if (!sessions.length) {
+        toast("暂无可导出的练习数据，请先完成一次录音复盘");
+        return;
+      }
+      const payload = JSON.stringify({ format: "xianyin.practice.2", sessions }, null, 2);
+      const native = window.webkit?.messageHandlers?.saveScore;
+      const name = "Xianyin-" + todayStr() + ".json";
+      if (native) {
+        native.postMessage({ name, stats: payload });
+        return;
+      }
+      const a = document.createElement("a");
+      a.download = name;
+      a.href = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    } catch {
+      toast("未能导出练习统计数据");
+    }
+  };
+
+  window.addEventListener("pagehide", () => {
+    stopActiveAudio();
+    window.tunerApp?.stopTuner?.();
+    window.tunerApp?.stopMetronome?.();
+  });
+
+  window.PracticeStudio = {
+    isRecording: () => isRec,
+    stopActiveAudio,
+    refresh: () => renderPractice(),
+    onPageChanged: () => {
+      session++;
+      focusRows = null;
+      $("scope").lastElementChild.hidden = true;
+      $("scope").value = "page";
+      renderPractice();
+    },
+    renderCalendar,
   };
 })();

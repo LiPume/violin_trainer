@@ -14,7 +14,7 @@ function inkMap(pixels,w,h) {
     for(let x=0;x<w;x++){
       const i=y*w+x, k=i*4, a=pixels[k], b=pixels[k+1], c=pixels[k+2];
       const hi=max(a,b,c), lo=min(a,b,c);
-      gray[i]=hi-lo>42 ? 255 : hi;
+      gray[i]=hi-lo>35 ? 255 : hi;
       sum+=gray[i]; integral[(y+1)*stride+x+1]=sum+integral[y*stride+x+1];
     }
   }

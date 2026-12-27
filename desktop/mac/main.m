@@ -7,44 +7,189 @@
 @property(strong) NSWindow *window;
 @property(strong) WKWebView *web;
 @property(strong) NSURL *home;
+@property(strong) NSURL *bridgeScript;
+@property(strong) NSTask *omrServerTask;
+@property(strong) NSString *omrServerUrl;
 @end
 
 @implementation App
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
-- (void)importImages:(id)sender { [self.web evaluateJavaScript:@"document.getElementById('files').click()" completionHandler:nil]; }
-- (void)exportMusic:(id)sender { [self.web evaluateJavaScript:@"if(!document.getElementById('editor').hidden)document.getElementById('export').click()" completionHandler:nil]; }
-- (void)undoEdit:(id)sender { [self.web evaluateJavaScript:@"document.getElementById('undo').click()" completionHandler:nil]; }
 
-- (void)importPDF:(id)sender {
-    NSOpenPanel *panel=NSOpenPanel.openPanel;
-    panel.allowedContentTypes=@[UTTypePDF];
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result){
-        if(result!=NSModalResponseOK)return;
-        PDFDocument *doc=[[PDFDocument alloc] initWithURL:panel.URL];
-        if(!doc || [doc isLocked] || doc.pageCount<1 || doc.pageCount>20){
-            [self.web evaluateJavaScript:@"toast('请选择未加密、不超过 20 页的 PDF')" completionHandler:nil];
-            return;
-        }
-        NSString *name=panel.URL.lastPathComponent.stringByDeletingPathExtension;
-        [self loadDocument:doc page:0 title:name];
-    }];
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    [self stopOmrServer];
 }
-- (void)loadDocument:(PDFDocument *)doc page:(NSUInteger)i title:(NSString *)name {
-    if(i>=doc.pageCount)return;
-    PDFPage *page=[doc pageAtIndex:i];
-    NSRect bounds=[page boundsForBox:kPDFDisplayBoxCropBox];
-    CGFloat scale=2200.0/MAX(1.0,MAX(bounds.size.width,bounds.size.height));
-    NSImage *image=[page thumbnailOfSize:NSMakeSize(ceil(bounds.size.width*scale),ceil(bounds.size.height*scale)) forBox:kPDFDisplayBoxCropBox];
-    NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithData:image.TIFFRepresentation];
-    NSData *data=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-    if(!data)return;
-    NSDictionary *args=@{@"name":[NSString stringWithFormat:@"%@-%03lu.png",name,(unsigned long)(i+1)],
-        @"encoded":[data base64EncodedStringWithOptions:0]};
-    NSString *js=@"const buf=Uint8Array.from(atob(encoded),v=>v.charCodeAt(0));await importFiles([new File([buf],name,{type:'image/png',lastModified:0})]);return true;";
-    [self.web callAsyncJavaScript:js arguments:args inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id value,NSError *err){
-        if(err)[NSApp presentError:err];
-        else [self loadDocument:doc page:i+1 title:name];
-    }];
+
+- (NSString *)findPython3 {
+    NSArray *candidates = @[@"/usr/bin/python3", @"/opt/homebrew/bin/python3", @"/usr/local/bin/python3"];
+    for (NSString *p in candidates) {
+        if ([NSFileManager.defaultManager isExecutableFileAtPath:p]) return p;
+    }
+    return @"/usr/bin/python3";
+}
+
+- (void)importImages:(id)sender {
+    [self.web evaluateJavaScript:@"document.getElementById('files').click()" completionHandler:nil];
+}
+
+- (void)exportMusic:(id)sender {
+    [self.web evaluateJavaScript:@"if(!document.getElementById('export').hidden)document.getElementById('export').click()" completionHandler:nil];
+}
+
+- (void)undoEdit:(id)sender {
+    [self.web evaluateJavaScript:@"document.getElementById('undo').click()" completionHandler:nil];
+}
+
+- (void)showTuner:(id)sender {
+    [self.web evaluateJavaScript:@"window.switchView && window.switchView('tuner')" completionHandler:nil];
+}
+
+- (void)showCalendar:(id)sender {
+    [self.web evaluateJavaScript:@"window.switchView && window.switchView('calendar')" completionHandler:nil];
+}
+
+- (void)checkOmrAvailability {
+    if (!self.bridgeScript) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:[self findPython3]];
+        task.arguments = @[self.bridgeScript.path, @"--check"];
+        NSPipe *pipe = [NSPipe pipe];
+        task.standardOutput = pipe;
+        task.standardError = [NSPipe pipe];
+        NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+        env[@"PATH"] = @"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+        task.environment = env;
+        NSError *err = nil;
+        if ([task launchAndReturnError:&err]) {
+            [task waitUntilExit];
+            NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+            NSString *jsonStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"{\"ok\":false}";
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSString *js = [NSString stringWithFormat:@"window.__onNativeOmrStatus && window.__onNativeOmrStatus(%@)", jsonStr];
+                [self.web evaluateJavaScript:js completionHandler:nil];
+            });
+        }
+    });
+}
+
+- (void)startOmrServer {
+    if (self.omrServerTask && self.omrServerTask.isRunning) {
+        [self notifyServerStatus];
+        return;
+    }
+    if (!self.bridgeScript) return;
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:[self findPython3]];
+    task.arguments = @[self.bridgeScript.path, @"--serve", @"--host", @"0.0.0.0", @"--port", @"8766"];
+    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+    env[@"PATH"] = @"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+    task.environment = env;
+    NSPipe *outPipe = [NSPipe pipe];
+    task.standardOutput = outPipe;
+    task.standardError = [NSPipe pipe];
+
+    NSError *err = nil;
+    if (![task launchAndReturnError:&err]) {
+        [self.web evaluateJavaScript:@"toast('无法启动本地 OMR 服务')" completionHandler:nil];
+        return;
+    }
+    self.omrServerTask = task;
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileHandle *fh = outPipe.fileHandleForReading;
+        NSData *chunk = [fh availableData];
+        NSString *line = [[NSString alloc] initWithData:chunk encoding:NSUTF8StringEncoding] ?: @"";
+        NSData *jsonData = [line dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *obj = jsonData ? [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:nil] : nil;
+        NSString *url = [obj isKindOfClass:NSDictionary.class] ? obj[@"url"] : @"http://127.0.0.1:8766";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.omrServerUrl = url ?: @"http://127.0.0.1:8766";
+            [self notifyServerStatus];
+        });
+    });
+}
+
+- (void)stopOmrServer {
+    if (self.omrServerTask) {
+        if (self.omrServerTask.isRunning) [self.omrServerTask terminate];
+        self.omrServerTask = nil;
+    }
+    self.omrServerUrl = nil;
+    [self notifyServerStatus];
+}
+
+- (void)notifyServerStatus {
+    NSDictionary *info = @{@"ok": @YES, @"serverUrl": self.omrServerUrl ?: @""};
+    NSData *d = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
+    NSString *json = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+    NSString *js = [NSString stringWithFormat:@"window.__onNativeOmrStatus && window.__onNativeOmrStatus(%@)", json];
+    [self.web evaluateJavaScript:js completionHandler:nil];
+}
+
+- (void)runNativeOmr:(NSDictionary *)body {
+    NSNumber *callId = body[@"id"];
+    NSString *title = [body[@"title"] isKindOfClass:NSString.class] ? body[@"title"] : @"导入乐谱";
+    NSArray *files = [body[@"files"] isKindOfClass:NSArray.class] ? body[@"files"] : @[];
+    if (!callId || !files.count || !self.bridgeScript) return;
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        [NSFileManager.defaultManager createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
+        NSUInteger idx = 1;
+        for (NSDictionary *item in files) {
+            NSString *name = [item[@"name"] isKindOfClass:NSString.class] ? [item[@"name"] lastPathComponent] : @"page.png";
+            NSString *ext = name.pathExtension.length ? name.pathExtension : @"png";
+            NSString *b64 = [item[@"data"] isKindOfClass:NSString.class] ? item[@"data"] : @"";
+            NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+            if (!raw.length) continue;
+            NSString *outPath = [tmpDir stringByAppendingPathComponent:[NSString stringWithFormat:@"in_%03lu.%@", (unsigned long)idx++, ext]];
+            [raw writeToFile:outPath atomically:YES];
+            [paths addObject:outPath];
+        }
+
+        NSString *xmlOut = [tmpDir stringByAppendingPathComponent:@"result.musicxml"];
+        NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:self.bridgeScript.path, @"--title", title, @"--output", xmlOut, @"--input", nil];
+        [args addObjectsFromArray:paths];
+
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:[self findPython3]];
+        task.arguments = args;
+        NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+        env[@"PATH"] = @"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+        task.environment = env;
+        NSPipe *errPipe = [NSPipe pipe];
+        task.standardError = errPipe;
+        task.standardOutput = [NSPipe pipe];
+
+        BOOL ok = NO;
+        NSString *resultPayload = @"识别失败";
+        NSError *launchErr = nil;
+        if ([task launchAndReturnError:&launchErr]) {
+            [task waitUntilExit];
+            if (task.terminationStatus == 0 && [NSFileManager.defaultManager fileExistsAtPath:xmlOut]) {
+                resultPayload = [NSString stringWithContentsOfFile:xmlOut encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                ok = resultPayload.length > 0;
+            } else {
+                NSData *errData = [errPipe.fileHandleForReading readDataToEndOfFile];
+                NSString *errTxt = [[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding];
+                if (errTxt.length) resultPayload = [errTxt substringFromIndex:MAX(0, (NSInteger)errTxt.length - 300)];
+            }
+        } else if (launchErr) {
+            resultPayload = launchErr.localizedDescription;
+        }
+        [NSFileManager.defaultManager removeItemAtPath:tmpDir error:nil];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSDictionary *argsJs = @{@"id": callId, @"ok": @(ok), @"payload": resultPayload ?: @""};
+            [self.web callAsyncJavaScript:@"window.__onNativeOmrResult && window.__onNativeOmrResult(id, ok, payload);"
+                                arguments:argsJs
+                                  inFrame:nil
+                           inContentWorld:WKContentWorld.pageWorld
+                        completionHandler:nil];
+        });
+    });
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -54,75 +199,123 @@
     [app addItemWithTitle:@"关于弦音" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
     [app addItemWithTitle:@"隐藏弦音" action:@selector(hide:) keyEquivalent:@"h"];
     [app addItemWithTitle:@"退出弦音" action:@selector(terminate:) keyEquivalent:@"q"];
+
     NSMenu *file = [[NSMenu alloc] initWithTitle:@"乐谱"];
     [bar addItemWithTitle:@"乐谱" action:nil keyEquivalent:@""].submenu = file;
-    [file addItemWithTitle:@"导入乐谱…" action:@selector(importImages:) keyEquivalent:@"o"].target = self;
-    [file addItemWithTitle:@"导入 PDF…" action:@selector(importPDF:) keyEquivalent:@"p"].target = self;
+    [file addItemWithTitle:@"导入乐谱（图 / PDF / MusicXML）…" action:@selector(importImages:) keyEquivalent:@"o"].target = self;
     [file addItemWithTitle:@"导出 MusicXML…" action:@selector(exportMusic:) keyEquivalent:@"s"].target = self;
     [file addItemWithTitle:@"撤销校对" action:@selector(undoEdit:) keyEquivalent:@"z"].target = self;
+    [file addItemWithTitle:@"调音与节拍" action:@selector(showTuner:) keyEquivalent:@"t"].target = self;
+    [file addItemWithTitle:@"练习日历" action:@selector(showCalendar:) keyEquivalent:@"d"].target = self;
     [file addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"w"];
     NSApp.mainMenu = bar;
 
     NSRect area = NSScreen.mainScreen.visibleFrame;
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,MIN(area.size.width-36,1360),MIN(area.size.height-56,870))
-        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable|NSWindowStyleMaskMiniaturizable
-        backing:NSBackingStoreBuffered defer:NO];
-    self.window.title = @"弦音 · 乐谱夹";
+    self.window = [[NSWindow alloc]
+        initWithContentRect:NSMakeRect(0, 0, MIN(area.size.width - 36, 1440), MIN(area.size.height - 52, 920))
+                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    self.window.title = @"弦音 · 小提琴智能练琴台";
     self.window.releasedWhenClosed = NO;
-    self.window.minSize = NSMakeSize(850,570);
+    self.window.minSize = NSMakeSize(900, 620);
     [self.window center];
-    [self.window setFrameAutosaveName:@"XianyinEditor"];
+    [self.window setFrameAutosaveName:@"XianyinStudio2"];
+
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
     [config.userContentController addScriptMessageHandler:self name:@"saveScore"];
+    [config.userContentController addScriptMessageHandler:self name:@"omrCheck"];
+    [config.userContentController addScriptMessageHandler:self name:@"omrRecognize"];
+    [config.userContentController addScriptMessageHandler:self name:@"omrServer"];
+
     self.web = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:config];
     self.web.UIDelegate = self;
     self.web.navigationDelegate = self;
     self.window.contentView = self.web;
+
     NSURL *root = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"editor"];
     self.home = [root URLByAppendingPathComponent:@"index.html"];
+    self.bridgeScript = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"omr_bridge.py"];
     [self.web loadFileURL:self.home allowingReadAccessToURL:root];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
+
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))reply {
-    reply([action.request.URL.path isEqualToString:self.home.path] && action.request.URL.isFileURL ?
-          WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    reply([action.request.URL.path isEqualToString:self.home.path] && action.request.URL.isFileURL
+              ? WKNavigationActionPolicyAllow
+              : WKNavigationActionPolicyCancel);
 }
+
+- (void)webView:(WKWebView *)webView
+    requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+                          initiatedByFrame:(WKFrameInfo *)frame
+                                      type:(WKMediaCaptureType)type
+                           decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(macos(12.0)) {
+    decisionHandler(type == WKMediaCaptureTypeMicrophone ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
+}
+
 - (void)webView:(WKWebView *)webView runOpenPanelWithParameters:(WKOpenPanelParameters *)params initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))reply {
     NSOpenPanel *panel = NSOpenPanel.openPanel;
     panel.allowsMultipleSelection = params.allowsMultipleSelection;
-    panel.allowedContentTypes = @[UTTypePNG,UTTypeJPEG,UTTypeWebP,UTTypeAudio,UTTypeXML,[UTType typeWithFilenameExtension:@"musicxml"] ?: UTTypeXML];
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r){
-        reply(r==NSModalResponseOK ? panel.URLs : nil);
+    panel.allowedContentTypes = @[
+        UTTypePNG, UTTypeJPEG, UTTypeWebP, UTTypePDF, UTTypeAudio, UTTypeXML,
+        [UTType typeWithFilenameExtension:@"musicxml"] ?: UTTypeXML,
+        [UTType typeWithFilenameExtension:@"mxl"] ?: UTTypeZIP
+    ];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+        reply(r == NSModalResponseOK ? panel.URLs : nil);
     }];
 }
+
 - (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))reply {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.messageText = message;
     [alert addButtonWithTitle:@"取消"];
-    [alert addButtonWithTitle:@"移除"];
-    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r){reply(r==NSAlertSecondButtonReturn);}];
+    [alert addButtonWithTitle:@"确定"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+        reply(r == NSAlertSecondButtonReturn);
+    }];
 }
+
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)msg {
-    if (!msg.frameInfo.isMainFrame || ![self.web.URL.path isEqualToString:self.home.path] ||
-        ![msg.body isKindOfClass:NSDictionary.class]) return;
-    NSString *filename = msg.body[@"name"], *xml = msg.body[@"xml"];
+    if (!msg.frameInfo.isMainFrame || ![self.web.URL.path isEqualToString:self.home.path]) return;
+
+    if ([msg.name isEqualToString:@"omrCheck"]) {
+        [self checkOmrAvailability];
+        return;
+    }
+    if ([msg.name isEqualToString:@"omrRecognize"] && [msg.body isKindOfClass:NSDictionary.class]) {
+        [self runNativeOmr:msg.body];
+        return;
+    }
+    if ([msg.name isEqualToString:@"omrServer"] && [msg.body isKindOfClass:NSDictionary.class]) {
+        if ([msg.body[@"action"] isEqualToString:@"start"]) [self startOmrServer];
+        else [self stopOmrServer];
+        return;
+    }
+
+    if (![msg.name isEqualToString:@"saveScore"] || ![msg.body isKindOfClass:NSDictionary.class]) return;
+    NSString *filename = msg.body[@"name"];
+    NSString *xml = msg.body[@"xml"];
     if (![filename isKindOfClass:NSString.class]) return;
     BOOL dataExport = [filename.pathExtension isEqualToString:@"json"] && [msg.body[@"stats"] isKindOfClass:NSString.class];
     if (dataExport) {
-        xml=msg.body[@"stats"];
+        xml = msg.body[@"stats"];
         if (![xml hasPrefix:@"{"]) return;
-    } else if (![xml isKindOfClass:NSString.class] ||
-        ![xml hasPrefix:@"<?xml"] || ![filename.pathExtension isEqualToString:@"musicxml"]) return;
+    } else if (![xml isKindOfClass:NSString.class] || ![xml hasPrefix:@"<?xml"] || ![filename.pathExtension isEqualToString:@"musicxml"]) {
+        return;
+    }
     NSSavePanel *panel = NSSavePanel.savePanel;
     panel.nameFieldStringValue = filename.lastPathComponent;
     panel.allowedContentTypes = dataExport ? @[UTTypeJSON] : @[[UTType typeWithFilenameExtension:@"musicxml"] ?: UTTypeXML];
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r){
-        if (r!=NSModalResponseOK) return;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+        if (r != NSModalResponseOK) return;
         NSError *err = nil;
         if (![xml writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:&err])
             [NSApp presentError:err];
-        else [self.web evaluateJavaScript:@"toast('已导出到本机')" completionHandler:nil];
+        else
+            [self.web evaluateJavaScript:@"toast('已导出到本机')" completionHandler:nil];
     }];
 }
 @end
