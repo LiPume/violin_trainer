@@ -158,3 +158,33 @@ fun readSheet(stream:java.io.InputStream):String=stream.buffered().use { src ->
     // and any remaining DOCTYPE or ENTITY are rejected by importScore.
     xml.removePrefix("\uFEFF").replace(Regex("""<!DOCTYPE\s+score-partwise\s+(?:PUBLIC|SYSTEM)\s+[^\[<>]+>"""),"")
 }
+
+data class Rating(val matched:Int,val intonation:Int?,val rhythm:Int?)
+
+fun rating(score:Score,r:Review):Rating {
+    val matched=score.notes.indices.filter{abs(r.delta(it,score.notes[it])?:999)<=50}
+    if(matched.size<.65*max(score.notes.size,r.pairs.count{it!=null}+r.extras))
+        return Rating(matched.size,null,null)
+    val tuned=matched.count {abs(r.delta(it,score.notes[it])!!)<=10}
+    val ratios=matched.zipWithNext().mapNotNull{(a,b)->
+        val beats=score.notes[b].start-score.notes[a].start
+        if(beats<=0 || beats>3)null else (r.pairs[b]!!.first-r.pairs[a]!!.first)/beats
+    }.sorted()
+    val rhythm=if(ratios.size<4)null else {
+        val base=ratios[ratios.size/2]
+        (100.0*ratios.count{abs(it-base)<=base*.2}/ratios.size).roundToInt()
+    }
+    return Rating(matched.size,(100.0*tuned/matched.size).roundToInt(),rhythm)
+}
+
+fun focused(score:Score,first:Int,last:Int,bpm:Int):Score? {
+    val widths=score.widths.ifEmpty{List(score.notes.last().bar){4.0}}
+    if(first<1||last>widths.size||first>last)return null
+    val offset=widths.take(first-1).sum()
+    val part=score.notes.filter{it.bar in first..last}.map{
+        it.copy(bar=it.bar-first+1,start=it.start-offset)
+    }
+    if(part.isEmpty())return null
+    return Score("drill","第 "+(score.firstBar+first-1)+"–"+(score.firstBar+last-1)+" 小节",
+        bpm,part,widths.subList(first-1,last),score.pulseCount,score.firstBar+first-1)
+}

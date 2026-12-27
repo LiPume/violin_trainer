@@ -1,8 +1,10 @@
 # 弦音 · Violin Trainer
 
-[安装包与版本说明](https://github.com/LiPume/violin_trainer/releases) · [Android 1.2 APK](https://github.com/LiPume/violin_trainer/releases/download/android-v1.2/ViolinTrainer-1.2.apk) · [Mac 0.2.0 DMG](https://github.com/LiPume/violin_trainer/releases/download/desktop-v0.2.0/Xianyin-macOS-Universal-0.2.0.dmg)
+[安装包与版本说明](https://github.com/LiPume/violin_trainer/releases) · [Android 1.3 APK](https://github.com/LiPume/violin_trainer/releases/download/android-v1.3/ViolinTrainer-1.3.apk) · [Mac 0.2.0 DMG](https://github.com/LiPume/violin_trainer/releases/download/desktop-v0.2.0/Xianyin-macOS-Universal-0.2.0.dmg)
 
-个人离线练琴工具。Android 8.0 及以上，只申请麦克风权限。Mac 包未公证，系统拦截时请使用免安装版。版本详情见 [手机说明](docs/android-1.2.md) 和 [电脑说明](docs/desktop-0.2.0.md)。
+个人离线练琴工具。Android 8.0 及以上，只申请麦克风权限。Mac 包未公证，系统拦截时请使用免安装版。版本详情见 [手机说明](docs/android-1.3.md) 和 [电脑说明](docs/desktop-0.2.0.md)。
+
+手机 1.3 支持按小节练习、音准评分和节奏稳定度分析，复盘后可把偏差较集中的几小节单独降速重练。
 
 ## 从电脑到手机
 

@@ -182,4 +182,16 @@ class MusicTest {
             assertTrue(song.notes.zipWithNext().all{(a,b)->a.start<b.start})
         }
     }
+    @Test fun independentRepractice() {
+        val piece=read("Ode").copy(firstBar=33)
+        val drill=focused(piece,2,3,72)!!
+        assertEquals(34,drill.number(0))
+        assertEquals(0.0,drill.notes.first().start,.001)
+        assertEquals(2,drill.widths.size)
+        assertNull(focused(piece,8,4,72))
+        val pairs=drill.notes.map {Played((it.start*RATE).toInt(),((it.start+it.length)*RATE).toInt(),it.key+.02)}
+        assertEquals(100,rating(drill,Review(pairs,0)).intonation)
+        assertEquals(100,rating(drill,Review(pairs,0)).rhythm)
+        assertNull(rating(drill,Review(pairs,20)).intonation)
+    }
 }

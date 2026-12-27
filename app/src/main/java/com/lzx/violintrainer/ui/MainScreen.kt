@@ -41,7 +41,8 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
     private var bpm=prefs.getInt("bpm",96)
     private var beats=prefs.getInt("beats",4)
     private var choice=prefs.getInt("score",0).coerceIn(scores.indices)
-    private val song get()=scores[choice]
+    private var drill:Score?=null
+    private val song get()=drill?:scores[choice]
     private var speed=prefs.getInt(song.id,song.tempo)
     private var clickEnabled=prefs.getBoolean("guide",true)
     private var live=false
@@ -255,7 +256,7 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
         AlertDialog.Builder(host).setTitle("每分钟拍数").setView(picker).setNegativeButton("取消",null)
             .setPositiveButton("确定"){_,_->
                 picker.clearFocus()
-                if(practice){speed=picker.value;save(song.id,speed)}else changeTempo(picker.value)
+                if(practice){speed=picker.value;if(drill==null)save(song.id,speed)}else changeTempo(picker.value)
                 show()
             }.show()
     }
@@ -332,7 +333,7 @@ private fun imported()=java.io.File(host.noBackupFilesDir,"library").apply{mkdir
                 if(item==null){message("导入失败，请使用单声部 MusicXML，最多保留 20 首");return@post}
                 scores.add(item)
                 if(recording||saving)return@post
-                stopSound();page=2;choice=scores.lastIndex;save("score",choice)
+                stopSound();page=2;drill=null;choice=scores.lastIndex;save("score",choice)
                 speed=item.tempo;reviewMode=false;take=null;report=null;show()
                 message(if(item.notes.any{it.key<55})"已导入，有低于 G3 的音，请回电脑校对" else "已导入 "+item.title+" · "+item.notes.size+" 个音")
             }
@@ -371,6 +372,28 @@ private fun imported()=java.io.File(host.noBackupFilesDir,"library").apply{mkdir
         }
     }
 
+    private fun startRange(first:Int,last:Int,slow:Boolean){
+        val original=scores[choice]
+        val bpm=if(slow)max(30,(speed*.75).roundToInt()) else speed
+        val sub=focused(original,first,last,bpm)
+        if(sub==null){message("请选择包含音符的连续小节");return}
+        stopSound()
+        drill=sub;take=null;report=null;reviewMode=false;speed=bpm
+        show()
+    }
+    private fun chooseRange(){
+        if(saving||recording||playing)return
+        val original=scores[choice]
+        val low=original.firstBar
+        val high=low+max(original.notes.last().bar,original.widths.size)-1
+        val a=NumberPicker(host).apply{minValue=low;maxValue=high;value=low;wrapSelectorWheel=false}
+        val b=NumberPicker(host).apply{minValue=low;maxValue=high;value=min(high,low+3);wrapSelectorWheel=false}
+        val box=host.stack(true).apply {put(a,w=108);put(host.label("至"),w=44);put(b,w=108)}
+        AlertDialog.Builder(host).setTitle("分段练习 · 起止小节").setView(box)
+            .setPositiveButton("开始"){_,_->a.clearFocus();b.clearFocus();startRange(a.value-low+1,b.value-low+1,false)}
+            .setNegativeButton("取消",null).show()
+    }
+
     private fun practice(){
         val here=token
         val selected=song
@@ -379,13 +402,20 @@ private fun imported()=java.io.File(host.noBackupFilesDir,"library").apply{mkdir
                 AlertDialog.Builder(host).setTitle("选择乐谱")
                     .setItems(scores.map{it.title}.toTypedArray()){_,index->
                         stopSound()
-                        choice=index;save("score",choice);speed=prefs.getInt(song.id,song.tempo)
+                        drill=null;choice=index;save("score",choice);speed=prefs.getInt(song.id,song.tempo)
                         take=null;report=null;reviewMode=false;show()
                     }.show()
             }
         }
         body.put(title,h=54)
-        if(!reviewMode){
+        if(drill!=null){
+            body.put(host.action("返回全曲 · 此段录音只在本次保留",White,Blue,16){
+                if(!recording&&!saving){
+                    stopSound();drill=null;take=null;report=null;reviewMode=false
+                    speed=prefs.getInt(song.id,song.tempo);show()
+                }
+            },top=8)
+        }else if(!reviewMode){
             val manage=host.stack(true)
             manage.cell(host.action("导入乐谱",White,Blue,16){
                 if(!saving&&!recording)host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
@@ -393,6 +423,7 @@ private fun imported()=java.io.File(host.noBackupFilesDir,"library").apply{mkdir
                 },52)
             })
             manage.cell(host.action("练习日历",White,Navy,16){if(!saving&&!recording)journal()})
+            manage.cell(host.action("选小节",White,Navy,16){chooseRange()},.8f)
             if(selected.widths.isNotEmpty())manage.cell(host.action("移除",White,Red,16){
                 if(!saving&&!recording)AlertDialog.Builder(host).setMessage("移除这份乐谱和对应录音？")
                     .setNegativeButton("取消",null).setPositiveButton("移除"){_,_->
@@ -402,10 +433,14 @@ private fun imported()=java.io.File(host.noBackupFilesDir,"library").apply{mkdir
                     }.show()
             },.65f)
             body.put(manage,top=8)
-        }else trouble(selected,report!!,take!!.samples.size)?.let{p->
+        }
+        if(reviewMode&&rating(selected,report!!).intonation!=null) trouble(selected,report!!,take!!.samples.size)?.let{p->
             body.put(host.action("循环听偏差集中段   ·   第 ${selected.number(p.index)}–${selected.number(p.last)} 小节",Navy,White,16){
                 if(playing){output.stop();playEnded()}else loop(p)
             },h=52,top=10)
+            if(drill==null)body.put(host.action("抽出这段慢练 · "+max(30,(speed*.75).roundToInt())+" BPM",White,Blue,17){
+                startRange(selected.notes[p.index].bar,selected.notes[p.last].bar,true)
+            },top=6)
         }
         val controls=host.stack(true)
         if(!reviewMode) {
@@ -433,10 +468,10 @@ private fun imported()=java.io.File(host.noBackupFilesDir,"library").apply{mkdir
         status=host.label("",16,Muted,true)
         footer.put(status)
         if(reviewMode) {
-            val saved=take!!
             val result=report!!
-            val matched=selected.notes.indices.count{abs(result.delta(it,selected.notes[it])?:999)<=50}
-            status.text="音名匹配 $matched / ${selected.notes.size}   ·   A4 = ${saved.ref} Hz"
+            val grade=rating(selected,result)
+            status.text=(grade.intonation?.let{"音准 $it 分"}?:"匹配不足，暂不评分")+
+                (grade.rhythm?.let{"  ·  节奏 $it%"}?:"")+"  ·  匹配 "+grade.matched+"/"+selected.notes.size
             body.put(host.label("蓝色偏低    绿色 ±10 音分内    红色偏高",16,Ink),top=14)
             body.put(host.label("点音符回听    ? 表示待确认",16,Muted),top=9)
             if(result.extras>0)body.put(host.label("另有 ${result.extras} 段未匹配",16,Muted),top=8)
@@ -477,7 +512,7 @@ private fun imported()=java.io.File(host.noBackupFilesDir,"library").apply{mkdir
             }
             row.cell(startStop!!,1.45f,h=54)
             footer.put(row,top=8)
-            if(take==null && !saving) {
+            if(take==null && !saving && drill==null) {
                 val start=startStop!!
                 start.isEnabled=false
                 io.execute {
@@ -561,13 +596,13 @@ private fun imported()=java.io.File(host.noBackupFilesDir,"library").apply{mkdir
             io.execute {
                 val result=review(selected,analysis,saved.ref)
                 val valid=result.pairs.any {it!=null}
-                val written=valid && runCatching {TakeStore(host,selected).write(data)}.isSuccess
+                val written=valid && (selected.id=="drill" || runCatching {TakeStore(host,selected).write(data)}.isSuccess)
                 post {
                     if(!closed) {
                         saving=false
                         if(valid) {
                             val day="day-"+java.time.LocalDate.now()
-                            val entry=java.time.LocalTime.now().toString().take(5)+"  "+selected.title+"  "+data.samples.size/RATE+" 秒"
+                            val entry=java.time.LocalTime.now().toString().take(5)+"  "+(if(selected.id=="drill")scores[choice].title+" " else "")+selected.title+"  "+data.samples.size/RATE+" 秒"
                             prefs.edit().putString(day,((prefs.getString(day,"").orEmpty()+"\n"+entry).trim()).takeLast(3000)).apply()
                             take=data;report=result;reviewMode=true
                             if(!written)message("保存失败，本次只能临时回听")
