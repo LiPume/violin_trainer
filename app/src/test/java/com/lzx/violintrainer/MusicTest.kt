@@ -31,6 +31,30 @@ class MusicTest {
             assertEquals(note.toDouble(),midi(tone.freq,442),.05)
         }
     }
+    @Test fun inclusiveLimits() {
+        for (sign in listOf(-1,1)) {
+            assertTrue(inTune(5*sign,5))
+            assertFalse(inTune(6*sign,5))
+            assertTrue(inTune(10*sign,10))
+            assertFalse(inTune(11*sign,10))
+        }
+    }
+
+    @Test fun displayRejectsShortErrorsButFollowsAChange() {
+        val meter=DisplayPitch()
+        fun feed(hz:Double)=meter.update(Frame(0,hz,.1),442)
+        repeat(10){feed(442.0)}
+        repeat(2){assertEquals(69.0,feed(884.0)!!,1e-5)}
+        repeat(5){feed(442.0)}
+        repeat(2){feed(663.0)}
+        assertEquals(76.0,feed(663.0)!!,.05)
+        repeat(9){assertNotNull(feed(0.0))}
+        assertNull(feed(0.0))
+        repeat(5){feed(442.0)}
+        repeat(30){feed(hz(69.08,442))}
+        assertEquals(69.08,feed(hz(69.08,442))!!,.002)
+    }
+
     @Test fun silence() {
         val y=Detector()
         val silent=List(50){y.add(ShortArray(HOP))}
@@ -67,7 +91,23 @@ class MusicTest {
             val y=Detector()
             return List(buf.remaining()/2/HOP){y.add(ShortArray(HOP){buf.short})}
         }
-        val first=segment(decode(files[0]),442)
+        val raw=decode(files[0])
+        val first=segment(raw,442)
+        // Compare the same sustained middle second of each open string at the
+        // same 25 Hz screen refresh rate. Changes are in cents, not accuracy.
+        for (n in first.take(4)) {
+            val meter=DisplayPitch()
+            val points=raw.filter { it.sample in n.first..n.end && it.freq>0 }
+            val shown=points.map { meter.update(it,442) }
+            val ids=(4 until points.size step 2).filter {
+                points[it].sample in (n.first+RATE/4)..(n.first+RATE*5/4)
+            }
+            fun jumps(p:List<Double>)=p.zipWithNext{a,b->100*abs(a-b)}.average()
+            val old=ids.map { i -> points.subList(i-4,i+1).map { midi(it.freq,442) }.sorted()[2] }
+            val now=ids.map { shown[it]!! }
+            println("Meter ${name(n.pitch.roundToInt())}: ${jumps(old)} -> ${jumps(now)} cents per update")
+            assertTrue(jumps(now)<=jumps(old))
+        }
         println("Demo1: "+first.map {name(it.pitch.roundToInt())})
         val second=decode(files[1])
         val third=decode(files[2])

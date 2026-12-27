@@ -15,8 +15,8 @@ private val high=Color.rgb(255,159,129)
 class Dial(context: Context): View(context) {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign=Paint.Align.CENTER }
     private val trace=mutableListOf<Double?>()
-    private val recent=mutableListOf<Double>()
-    private var empty=0
+    private var filter=DisplayPitch()
+    private var tolerance=10
     private var reading:Double?=null
     private var ref=442
     private var mode=0
@@ -24,18 +24,14 @@ class Dial(context: Context): View(context) {
     private var lastTarget=-1
     private var ticks=0
 
-    fun reset(a:Int,selection:Int,live:Boolean) {
+    fun reset(a:Int,selection:Int,live:Boolean,limit:Int) {
         ref=a;mode=selection;listening=live
-        recent.clear();trace.clear();reading=null;empty=0;lastTarget=-1
+        filter=DisplayPitch();tolerance=limit
+        trace.clear();reading=null;lastTarget=-1
         invalidate()
     }
     fun feed(f:Frame) {
-        if(f.freq>0) {
-            recent.add(midi(f.freq,ref))
-            if(recent.size>5)recent.removeAt(0)
-            empty=0
-            reading=recent.sorted()[recent.size/2]
-        } else if(++empty>10) { recent.clear();reading=null }
+        reading=filter.update(f,ref)
         if(++ticks%2!=0)return
         val key=reading?.let {target(it,mode)}
         if(key!=null && key!=lastTarget) {trace.add(null);lastTarget=key}
@@ -59,7 +55,7 @@ class Dial(context: Context): View(context) {
         val pitch=reading
         val key=pitch?.let {target(it,mode)} ?: mode.takeIf{it>0}
         val cents=if(pitch!=null && key!=null)((pitch-key)*100).roundToInt() else null
-        val tint=when {cents==null->pale; abs(cents)<=5->Mint;cents<0->low;else->high}
+        val tint=when {cents==null->pale; inTune(cents,tolerance)->Mint;cents<0->low;else->high}
         val cy=181f
         val bounds=RectF(31f,cy-139,309f,cy+139)
         paint.style=Paint.Style.STROKE; paint.strokeCap=Paint.Cap.ROUND
@@ -67,11 +63,12 @@ class Dial(context: Context): View(context) {
         paint.color=0x334E86C4
         c.drawArc(bounds,200f,140f,false,paint)
         paint.color=Mint
-        c.drawArc(bounds,263f,14f,false,paint)
+        val halfWidth=1.4f*tolerance
+        c.drawArc(bounds,270f-halfWidth,2f*halfWidth,false,paint)
         paint.style=Paint.Style.FILL
         for(i in -25..25) {
             c.save(); c.rotate(i*2.8f,170f,cy)
-            paint.color=if(abs(i)<=2)Mint else if(i%5==0)pale else 0x666F91BC
+            paint.color=if(abs(i)*2<=tolerance)Mint else if(i%5==0)pale else 0x666F91BC
             paint.strokeWidth=if(i%5==0)2f else 1f
             c.drawLine(170f,cy-131,170f,cy-if(i%5==0)119 else 126,paint)
             c.restore()
@@ -100,7 +97,7 @@ class Dial(context: Context): View(context) {
             else if(listening) "请拉响琴弦" else "尚未开启",188f,18f,pale)
         val status=when {
             cents==null -> if(mode>0)"锁定 ${note}" else if(mode==0)"自动识弦" else "全音域"
-            abs(cents)<=5 -> "已对准" + "   " + (if(cents>0)"+" else "") + "$cents 音分"
+            inTune(cents,tolerance) -> "已对准" + "   " + (if(cents>0)"+" else "") + "$cents 音分"
             cents<0 -> "偏低   ${-cents} 音分"
             else -> "偏高   $cents 音分"
         }

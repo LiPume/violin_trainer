@@ -31,6 +31,7 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
         }
     }
     private var tune=prefs.getInt("mode",0)
+    private var tolerance=prefs.getInt("tolerance",10)
     private var ref=prefs.getInt("ref",442)
     private var page=0
     private var bpm=prefs.getInt("bpm",96)
@@ -149,7 +150,20 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
         dots.clear();rowViews.clear();startStop=null
         val head=host.stack(true).apply {pad(17,9)}
         head.cell(host.label(titles[page],29,Ink,true).apply {gravity=Gravity.START or Gravity.CENTER_VERTICAL})
-        head.put(host.action("A4  ·  $ref Hz",White,Navy,16){settings()},w=132)
+        if(page==0) {
+            head.put(host.action("±$tolerance 音分",White,Blue,16) {
+                val values=intArrayOf(10,5)
+                AlertDialog.Builder(host).setTitle("调音判准范围")
+                    .setSingleChoiceItems(arrayOf("日常    ±10 音分","精调    ±5 音分"),
+                        values.indexOf(tolerance)) { dialog, which ->
+                        tolerance=values[which]
+                        save("tolerance",tolerance)
+                        dialog.dismiss()
+                        show()
+                    }.setNegativeButton("取消",null).show()
+            },w=92)
+        }
+        head.put(host.action("A4  $ref Hz",White,Navy,16){settings()},w=105,start=6)
         put(head,w=maxWidth)
         scroll=ScrollView(host).apply {isVerticalScrollBarEnabled=false}
         body=host.stack().apply {pad(16,4)}
@@ -179,7 +193,7 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
         }
         body.put(row)
         dial=Dial(host)
-        dial.reset(ref,tune,live)
+        dial.reset(ref,tune,live,tolerance)
         body.put(dial,h=(contentWidth*1.01).toInt(),top=12)
         val quick=host.stack(true).apply {background=host.panel(White,18,Stroke);pad(8)}
         quick.cell(host.action("−",Paper,Blue,25){changeTempo(bpm-1);show()},.8f)

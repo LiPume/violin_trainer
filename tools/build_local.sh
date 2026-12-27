@@ -28,7 +28,9 @@ if [ -f app/src/test/java/com/lzx/violintrainer/MusicTest.kt ]; then
 fi
 jar cf "$out/classes.jar" -C "$out/classes" .
 d8 --min-api 26 --lib "$android" --output "$out/dex" "$out/classes.jar" "$stdlib"
-sed 's/package="com.lzx.violintrainer"//;s#<manifest #<manifest package="com.lzx.violintrainer" android:versionCode="1" android:versionName="1.0" #;s#<application#<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application#' "$src/AndroidManifest.xml" > "$out/AndroidManifest.xml"
+versionCode=$(awk '/versionCode =/{print $3}' app/build.gradle.kts)
+versionName=$(awk -F'"' '/versionName =/{print $2}' app/build.gradle.kts)
+sed 's/package="com.lzx.violintrainer"//;s#<manifest #<manifest package="com.lzx.violintrainer" android:versionCode="'$versionCode'" android:versionName="'$versionName'" #;s#<application#<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application#' "$src/AndroidManifest.xml" > "$out/AndroidManifest.xml"
 aapt2 compile --dir "$src/res" -o "$out/res.zip"
 aapt2 link -I "$android" -A "$src/assets" --manifest "$out/AndroidManifest.xml" -o "$out/raw.apk" "$out/res.zip"
 (cd "$out/dex" && zip -q -0 "$out/raw.apk" *.dex)
