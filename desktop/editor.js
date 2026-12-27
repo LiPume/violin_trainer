@@ -223,6 +223,12 @@ $("cancel").onclick=()=>$("download").close();
 function download(list,label){
   const xml=Score.musicXML(list),a=document.createElement("a");
   a.download=page.piece+"-"+label+(list.some(p=>p.rows.some(r=>!r.done))?"-草稿":"")+".musicxml";
+  const native=window.webkit?.messageHandlers?.saveScore;
+  if(native){
+    native.postMessage({name:a.download,xml});
+    $("download").close();
+    return;
+  }
   a.href=URL.createObjectURL(new Blob([xml],{type:"application/vnd.recordare.musicxml+xml"}));
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);$("download").close();
 }
