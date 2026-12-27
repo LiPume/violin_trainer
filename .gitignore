@@ -1,0 +1,41 @@
+# macOS
+.DS_Store
+
+# Gradle
+.gradle/
+build/
+*/build/
+
+# Local configuration
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+
+# Logs
+*.log
+
+# Keystore / signing
+*.jks
+*.keystore
+
+# Kotlin / Java
+out/
+captures/
+
+# Generated files
+.externalNativeBuild/
+.cxx/
+
+# Android
+bin/
+gen/
+
+# Misc
+tmp/
+temp/
+
+# Local recordings and personal screenshots
+/demo/*.m4a
+/参考/
