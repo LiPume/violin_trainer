@@ -126,4 +126,60 @@ class MusicTest {
         assertTrue(matches.zip(listOf(47,26,26,20,3)).all{(m,min)->m>=min})
         assertEquals(strings,first.take(4).map {it.pitch.roundToInt()})
     }
+@Test fun harmonicLockRejectsUnrelatedTones() {
+        fun test(freq:Double,noise:Double,key:Int):Double? {
+            val det=Ensemble()
+            val meter=DisplayPitch(true)
+            var reading:Double?=null
+            for(j in 0..30) {
+                val block=ShortArray(HOP){i->
+                    val t=2*PI*(j*HOP+i)/RATE
+                    (5400*sin(t*freq)+3300*sin(t*freq*2)+2100*sin(t*freq*3)+10000*sin(t*noise)).toInt().toShort()
+                }
+                reading=meter.update(det.add(block,442,key),442)
+            }
+            return reading
+        }
+        assertNull(test(0.0,523.25,69))
+        for(key in strings){
+            val goal=hz(key+.16,442)
+            assertEquals(key+.16,test(goal,523.25,key)!!,.04)
+        }
+    }
+
+    @Test fun reviewPassageNeedsSeveralSupportedErrors(){
+        val song=read("Ode")
+        val none=Review(List(song.notes.size){null},0)
+        assertNull(trouble(song,none,10*RATE))
+        val matches=song.notes.mapIndexed{i,n->Played(i*RATE,(i+1)*RATE,n.key+if(i in 3..6).23 else .01)}
+        val p=trouble(song,Review(matches,0),matches.size*RATE)!!
+        assertEquals(3,p.index)
+        assertEquals(6,p.last)
+        assertTrue(p.from>=0&&p.to<=matches.size*RATE)
+        assertNull(trouble(song,Review(matches.map{it.copy(pitch=it.pitch+12)},0),matches.size*RATE))
+    }
+
+    @Test fun importKeepsTimingAndRejectsExternalResources(){
+        val xml="""<score-partwise><part><measure number="33"><attributes><divisions>4</divisions></attributes><note><rest/><duration>4</duration></note><note><pitch><step>G</step><octave>4</octave></pitch><duration>12</duration></note></measure></part></score-partwise>"""
+        val bytes=java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(bytes).use{
+            it.putNextEntry(java.util.zip.ZipEntry("sheet.xml"))
+            it.write(xml.toByteArray())
+        }
+        val song=importScore(readSheet(bytes.toByteArray().inputStream()),"sample")
+        assertEquals(33,song.number(0))
+        assertEquals(67,song.notes.single().key)
+        assertEquals(1.0,song.notes.single().start,.001)
+        assertTrue(runCatching{importScore("<!DOCTYPE a>"+xml,"bad")}.isFailure)
+        assertTrue(runCatching{importScore(xml.replace("<rest/>","<chord/>"),"bad")}.isFailure)
+    }
+
+    @Test fun localMusicXmlSmokeTest(){
+        val dir=System.getenv("LOCAL_SCORE_TESTS")?:return
+        for(file in File(dir).listFiles().orEmpty().filter{it.extension=="musicxml"}){
+            val song=importScore(readSheet(file.inputStream()),"test")
+            println("XML ${song.firstBar} + ${song.widths.size} measures, ${song.notes.size} targets")
+            assertTrue(song.notes.zipWithNext().all{(a,b)->a.start<b.start})
+        }
+    }
 }

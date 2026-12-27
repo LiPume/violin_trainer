@@ -1,0 +1,53 @@
+name: Publish Android 1.2 and desktop 0.1.0 installer
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/packages-1.2.yml']
+permissions:
+  contents: write
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish the locally signed package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file=ViolinTrainer-1.2.apk
+          gh api repos/$GITHUB_REPOSITORY/git/blobs/7f40743f45eaf8e3dc5ebca766240c944b121587 --jq .content | base64 --decode > "$file"
+          echo "34976e2384f83cb4fbe093fc454560c15db9a1092c9faa99aacb944835e7bca4  $file" > Android-1.2.sha256
+          sha256sum -c Android-1.2.sha256
+          sdk=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$sdk/apksigner" verify --print-certs "$file"
+          "$sdk/aapt" dump badging "$file" | grep "^package: name='com.lzx.violintrainer' versionCode='3' versionName='1.2'"
+          gh release create android-v1.2 --target "$GITHUB_SHA" --title "弦音 Android 1.2 · 个人练习版" --latest --notes-file docs/android-1.2.md "$file" Android-1.2.sha256
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Package the existing Mac release as a disk image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=desktop-v0.1.0
+          base=Xianyin-macOS-Universal-0.1.0
+          gh release download "$tag" -p "$base.zip" -p SHA256SUMS.txt
+          grep -F "$base.zip" SHA256SUMS.txt | shasum -a 256 -c -
+          mkdir staging
+          ditto -x -k "$base.zip" staging
+          codesign --verify --deep --strict staging/弦音.app
+          ln -s /Applications staging/Applications
+          hdiutil create -volname '弦音 0.1.0' -srcfolder staging -format UDZO -fs HFS+ "$base.dmg"
+          hdiutil verify "$base.dmg"
+          shasum -a 256 "$base.dmg" > "$base.dmg.sha256"
+          gh release upload "$tag" "$base.dmg" "$base.dmg.sha256"
+          gh release edit "$tag" --prerelease=false --latest=false --title "弦音电脑版 0.1.0 · Mac 与免安装版" --notes-file docs/desktop-0.1.0.md

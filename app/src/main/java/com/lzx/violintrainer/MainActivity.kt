@@ -22,6 +22,10 @@ class MainActivity:Activity() {
             insets.consumeSystemWindowInsets()
         }
     }
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==52&&resultCode==RESULT_OK)data?.data?.let{screen.received(it)}
+    }
     override fun onResume(){super.onResume();screen.resume()}
     override fun onPause(){screen.pause();super.onPause()}
     override fun onDestroy(){screen.close();super.onDestroy()}

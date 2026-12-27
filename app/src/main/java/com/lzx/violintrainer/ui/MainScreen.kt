@@ -23,20 +23,24 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
     private val io=Executors.newSingleThreadExecutor()
     private val font=Typeface.createFromAsset(host.assets,"Bravura.otf")
     private fun asset(file:String)=host.assets.open(file).bufferedReader().use { it.readText() }
-    private val scores=buildList {
+    private val scores=buildList<Score> {
         add(score("Ode","欢乐颂",asset("ode_to_joy.csv")))
         val drills=asset("kreutzer.csv")
         listOf("分弓","连弓","混合节奏","长音与揉弦").forEachIndexed { i,title ->
             add(score("ABCD"[i].toString(),"克莱采尔  ·  $title",drills))
         }
-    }
+        imported().listFiles()?.filter{it.extension=="xml"}?.sortedBy{it.name}?.take(20)?.forEach{file->
+            runCatching {importScore(file.readText(),file.nameWithoutExtension)}.getOrNull()?.let{add(it)}
+        }
+    }.toMutableList()
     private var tune=prefs.getInt("mode",0)
+    private var rehearsal=prefs.getBoolean("rehearsal",false)
     private var tolerance=prefs.getInt("tolerance",10)
     private var ref=prefs.getInt("ref",442)
     private var page=0
     private var bpm=prefs.getInt("bpm",96)
     private var beats=prefs.getInt("beats",4)
-    private var choice=prefs.getInt("score",0)
+    private var choice=prefs.getInt("score",0).coerceIn(scores.indices)
     private val song get()=scores[choice]
     private var speed=prefs.getInt(song.id,song.tempo)
     private var clickEnabled=prefs.getBoolean("guide",true)
@@ -193,8 +197,14 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
         }
         body.put(row)
         dial=Dial(host)
-        dial.reset(ref,tune,live,tolerance)
-        body.put(dial,h=(contentWidth*1.01).toInt(),top=12)
+        input.calibration=ref;input.targetMode=tune;input.rehearsal=rehearsal
+        dial.reset(ref,tune,live,tolerance,rehearsal)
+        body.put(dial,h=(contentWidth*1.14).toInt(),top=10)
+        body.put(host.action(if(rehearsal)"抗干扰   ·   已开启" else "抗干扰   ·   关闭",if(rehearsal)Green else White,if(rehearsal)White else Ink,17){
+            rehearsal=!rehearsal
+            prefs.edit().putBoolean("rehearsal",rehearsal).apply()
+            input.stopListening();running=false;show()
+        },top=10)
         val quick=host.stack(true).apply {background=host.panel(White,18,Stroke);pad(8)}
         quick.cell(host.action("−",Paper,Blue,25){changeTempo(bpm-1);show()},.8f)
         quick.cell(host.action("$bpm BPM",White,Navy,19){pickSpeed(false)},2f)
@@ -303,6 +313,64 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
         body.put(tap,h=64,top=14)
         footer.put(host.action(if(metro)"暂停" else "开始打拍",Green,White,19){toggleMetro();show()},h=56)
     }
+private fun imported()=java.io.File(host.noBackupFilesDir,"library").apply{mkdirs()}
+    fun received(uri:Uri){
+        io.execute {
+            val parsed=runCatching{
+                val stream=host.contentResolver.openInputStream(uri)?:error("读取失败")
+                val data=readSheet(stream)
+                val id="user"+System.currentTimeMillis()
+                val result=importScore(data,id)
+                val folder=imported()
+                require((folder.list()?.size?:0)<20)
+                java.io.File(folder,id+".xml").writeText(data)
+                result
+            }
+            post{
+                if(closed)return@post
+                val item=parsed.getOrNull()
+                if(item==null){message("导入失败，请使用单声部 MusicXML，最多保留 20 首");return@post}
+                scores.add(item)
+                if(recording||saving)return@post
+                stopSound();page=2;choice=scores.lastIndex;save("score",choice)
+                speed=item.tempo;reviewMode=false;take=null;report=null;show()
+                message(if(item.notes.any{it.key<55})"已导入，有低于 G3 的音，请回电脑校对" else "已导入 "+item.title+" · "+item.notes.size+" 个音")
+            }
+        }
+    }
+    private fun journal(){
+        val picker=DatePicker(host)
+        val log=host.label("",16,Ink).apply {pad(10)}
+        val note=EditText(host).apply{hint="今天练了什么？";maxLines=3}
+        fun key()="day-"+java.time.LocalDate.of(picker.year,picker.month+1,picker.dayOfMonth)
+        fun refresh(){
+            log.text=prefs.getString(key(),"当天没有练习记录")
+            note.setText(prefs.getString(key()+"-note",""))
+        }
+        var old=key()
+        picker.setOnDateChangedListener{_,_,_,_->
+            prefs.edit().putString(old+"-note",note.text.toString()).apply()
+            old=key();refresh()
+        }
+        refresh()
+        val panel=host.stack().apply {put(picker);put(log);put(note)}
+        AlertDialog.Builder(host).setTitle("练习日历").setView(ScrollView(host).apply{addView(panel)})
+            .setPositiveButton("保存"){_,_->prefs.edit().putString(key()+"-note",note.text.toString()).apply()}
+            .setNeutralButton("清空当天"){_,_->prefs.edit().remove(key()).remove(key()+"-note").apply()}.show()
+    }
+
+    private fun loop(p:Passage){
+        val saved=take?:return
+        val here=token
+        val seq=++repeatToken
+        playing=true;awake();startStop?.text="停止循环";focusNote(p.index)
+        status.text="第 ${song.number(p.index)}–${song.number(p.last)} 小节 · 循环回听"
+        output.replay(saved.samples,p.from,p.to){ok->
+            if(!ok)playEnded()
+            else postDelayed({if(playing&&active&&here==token&&repeatToken==seq)loop(p)},400)
+        }
+    }
+
     private fun practice(){
         val here=token
         val selected=song
@@ -317,6 +385,28 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
             }
         }
         body.put(title,h=54)
+        if(!reviewMode){
+            val manage=host.stack(true)
+            manage.cell(host.action("导入乐谱",White,Blue,16){
+                if(!saving&&!recording)host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
+                    addCategory(Intent.CATEGORY_OPENABLE);type="*/*"
+                },52)
+            })
+            manage.cell(host.action("练习日历",White,Navy,16){if(!saving&&!recording)journal()})
+            if(selected.widths.isNotEmpty())manage.cell(host.action("移除",White,Red,16){
+                if(!saving&&!recording)AlertDialog.Builder(host).setMessage("移除这份乐谱和对应录音？")
+                    .setNegativeButton("取消",null).setPositiveButton("移除"){_,_->
+                        stopSound();java.io.File(imported(),selected.id+".xml").delete()
+                        io.execute {TakeStore(host,selected).delete()}
+                        scores.removeAt(choice);choice=0;save("score",0);take=null;report=null;speed=prefs.getInt(song.id,song.tempo);show()
+                    }.show()
+            },.65f)
+            body.put(manage,top=8)
+        }else trouble(selected,report!!,take!!.samples.size)?.let{p->
+            body.put(host.action("循环听偏差集中段   ·   第 ${selected.number(p.index)}–${selected.number(p.last)} 小节",Navy,White,16){
+                if(playing){output.stop();playEnded()}else loop(p)
+            },h=52,top=10)
+        }
         val controls=host.stack(true)
         if(!reviewMode) {
             controls.cell(host.action("$speed BPM",White,Blue){pickSpeed(true)})
@@ -333,11 +423,11 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
         val paper=host.stack().apply{background=host.panel(White,18,Stroke);pad(6,9)}
         val step=if(selected.id=="Ode")2 else 1
         if(selected.id=="D")paper.put(host.label("第一小节不揉弦，第二小节自然揉弦",16,Muted))
-        for(bar in 1..selected.notes.last().bar step step) {
+        for(bar in 1..max(selected.widths.size,selected.notes.last().bar) step step) {
             val staff=Staff(host,selected,bar,font){index->replay(index)}
             if(reviewMode)staff.report=report
             rowViews.add(staff)
-            paper.put(staff,h=((contentWidth-12)*(if(reviewMode) .34 else .25)).roundToInt())
+            paper.put(staff,h=((contentWidth-12)*(if(selected.widths.isNotEmpty()) .43 else if(reviewMode) .34 else .25)).roundToInt())
         }
         body.put(paper,top=12)
         status=host.label("",16,Muted,true)
@@ -413,7 +503,9 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
             }
         }
     }
+    private var repeatToken=0
     private fun playEnded(){
+        repeatToken++
         playing=false;awake()
         startStop?.text="播放录音"
         focusNote(-1)
@@ -429,7 +521,7 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
         if(index!=null && item!=null) {
             val n=song.notes[index]
             val delta=report!!.delta(index,n)!!
-            status.text="第 ${n.bar} 小节  ${name(n.key)}   "+if(abs(delta)>50)"待确认"
+            status.text="第 ${song.number(index)} 小节  ${name(n.key)}   "+if(abs(delta)>50)"待确认"
                 else (if(delta>0)"+" else "")+"$delta 音分"
         }
         output.replay(saved.samples,from,to) {ok->
@@ -447,7 +539,7 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
         val selected=song
         val button=startStop
         input.start(ref,speed,true,{
-            if(clickEnabled)output.click(speed,4,{}, {message("节拍播放失败，仍在录音")})
+            if(clickEnabled)output.click(speed,if(selected.pulseCount==4)4 else 1,{}, {message("节拍播放失败，仍在录音")})
         },{ f->
             val sec=max(0.0,f.sample.toDouble()/RATE)
             val beat=sec*speed/60-4
@@ -474,6 +566,9 @@ class MainScreen(private val host:Activity):LinearLayout(host) {
                     if(!closed) {
                         saving=false
                         if(valid) {
+                            val day="day-"+java.time.LocalDate.now()
+                            val entry=java.time.LocalTime.now().toString().take(5)+"  "+selected.title+"  "+data.samples.size/RATE+" 秒"
+                            prefs.edit().putString(day,((prefs.getString(day,"").orEmpty()+"\n"+entry).trim()).takeLast(3000)).apply()
                             take=data;report=result;reviewMode=true
                             if(!written)message("保存失败，本次只能临时回听")
                         } else message("未检测到稳定琴音，保留原录音")

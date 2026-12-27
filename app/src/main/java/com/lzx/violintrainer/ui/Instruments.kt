@@ -24,9 +24,9 @@ class Dial(context: Context): View(context) {
     private var lastTarget=-1
     private var ticks=0
 
-    fun reset(a:Int,selection:Int,live:Boolean,limit:Int) {
+    fun reset(a:Int,selection:Int,live:Boolean,limit:Int,rehearsal:Boolean) {
         ref=a;mode=selection;listening=live
-        filter=DisplayPitch();tolerance=limit
+        filter=DisplayPitch(rehearsal);tolerance=limit
         trace.clear();reading=null;lastTarget=-1
         invalidate()
     }
@@ -45,7 +45,7 @@ class Dial(context: Context): View(context) {
         c.scale(scale,scale)
         val h=height/scale
         paint.shader=LinearGradient(0f,0f,340f,h,Color.rgb(28,56,96),Color.rgb(12,26,50),Shader.TileMode.CLAMP)
-        c.drawRoundRect(0f,0f,340f,h,23f,23f,paint)
+        c.drawRoundRect(0f,0f,340f,h,16f,16f,paint)
         paint.shader=null
         fun txt(value:String,y:Float,size:Float,color:Int=White,bold:Boolean=false,x:Float=170f) {
             paint.color=color;paint.textSize=size
@@ -56,8 +56,8 @@ class Dial(context: Context): View(context) {
         val key=pitch?.let {target(it,mode)} ?: mode.takeIf{it>0}
         val cents=if(pitch!=null && key!=null)((pitch-key)*100).roundToInt() else null
         val tint=when {cents==null->pale; inTune(cents,tolerance)->Mint;cents<0->low;else->high}
-        val cy=181f
-        val bounds=RectF(31f,cy-139,309f,cy+139)
+        val cy=190f
+        val bounds=RectF(25f,cy-145,315f,cy+145)
         paint.style=Paint.Style.STROKE; paint.strokeCap=Paint.Cap.ROUND
         paint.strokeWidth=5f
         paint.color=0x334E86C4
@@ -81,30 +81,30 @@ class Dial(context: Context): View(context) {
         if(cents!=null) {
             c.save();c.rotate(cents.coerceIn(-50,50)*1.4f,170f,cy)
             paint.color=tint
-            c.drawCircle(170f,cy-139,6f,paint)
+            c.drawCircle(170f,cy-145,6f,paint)
             paint.strokeWidth=3.5f
-            c.drawLine(170f,cy-139,170f,cy-107,paint)
+            c.drawLine(170f,cy-145,170f,cy-109,paint)
             c.restore()
         }
         val note=key?.let {name(it)} ?: "—"
         if(key!=null) {
-            txt(note.dropLast(1),153f,79f,White,true,162f)
+            txt(note.dropLast(1),166f,99f,White,true,162f)
             val dx=paint.measureText(note.dropLast(1))/2
-            txt(note.takeLast(1),152f,30f,pale,true,174f+dx)
+            txt(note.takeLast(1),164f,33f,pale,true,174f+dx)
         } else txt(note,144f,59f,White)
         val freq=if(pitch!=null) hz(pitch,ref) else key?.let {hz(it.toDouble(),ref)}
         txt(if(freq!=null) (if(pitch==null)"目标 " else "") + String.format(Locale.US,"%.1f Hz",freq)
-            else if(listening) "请拉响琴弦" else "尚未开启",188f,18f,pale)
+            else if(listening) "请拉响琴弦" else "尚未开启",201f,20f,pale)
         val status=when {
             cents==null -> if(mode>0)"锁定 ${note}" else if(mode==0)"自动识弦" else "全音域"
             inTune(cents,tolerance) -> "已对准" + "   " + (if(cents>0)"+" else "") + "$cents 音分"
             cents<0 -> "偏低   ${-cents} 音分"
             else -> "偏高   $cents 音分"
         }
-        txt(status,226f,23f,tint,true)
+        txt(status,245f,27f,tint,true)
         contentDescription="$note $status"
-        val y=(h+225)/2
-        val size=(h-264)/2
+        val y=(h+245)/2
+        val size=(h-288)/2
         paint.strokeWidth=.9f
         for(i in -1..1) {
             paint.color=if(i==0)0x8065EDBF.toInt() else 0x334F82A9
@@ -123,7 +123,7 @@ class Dial(context: Context): View(context) {
             if(move)path.moveTo(x,py) else path.lineTo(x,py)
             move=false
         }
-        paint.style=Paint.Style.STROKE;paint.color=Mint;paint.strokeWidth=2f
+        paint.style=Paint.Style.STROKE;paint.color=Mint;paint.strokeWidth=2.4f
         c.drawPath(path,paint);paint.style=Paint.Style.FILL
     }
 }
@@ -152,6 +152,8 @@ class Staff(context:Context, private val score:Score, private val firstBar:Int,
     override fun performClick():Boolean {super.performClick();return true}
     override fun onDraw(c:Canvas) {
         c.scale(width/342f,width/342f)
+        val custom=score.widths.isNotEmpty()
+        if(custom)c.translate(0f,14f)
         val s=7f
         val mid=50f
         val left=if(span==2) 47f else 31f
@@ -170,6 +172,11 @@ class Staff(context:Context, private val score:Score, private val firstBar:Int,
         }
         val active=score.notes.getOrNull(selected)
         fun at(note:Note):Float {
+            if(custom){
+                val count=indices.size
+                val rank=indices.indexOfFirst {score.notes[it]===note}.coerceAtLeast(0)
+                return 46f+280f*(.5f*rank/max(1,count)+.5f*((note.beat-1)/score.widths[firstBar-1]).toFloat())
+            }
             val adjust=if(span==2)12f else 6f
             return left+(note.bar-firstBar)*bw+adjust+((note.beat-1)*(bw-adjust)/4).toFloat()
         }
@@ -184,15 +191,16 @@ class Staff(context:Context, private val score:Score, private val firstBar:Int,
         if(span==2) {glyph("\uE262",28f,mid-2*s);glyph("\uE262",37f,mid-s/2)}
         for(k in 0 until span) {
             val x=left+k*bw
-            label((firstBar+k).toString(),if(k==0)10f else x+4,15f,Muted)
+            label((score.firstBar-1+firstBar+k).toString(),if(k==0)10f else x+4,15f,Muted)
             line(x+bw,36f,x+bw,64f)
         }
+        if(custom && indices.isEmpty())label("休止 / 延音",170f,22f,Muted)
         val beams=mutableMapOf<Int,MutableList<Pair<Float,Float>>>()
         for (i in indices) {
             val n=score.notes[i]
             val x=at(n)
             positions[i]=x
-            val steps=when(n.key) {57->-8;62->-5;64->-4;66->-3;67->-2;69->-1
+            val steps=if(custom)(n.key/12-5)*7+listOf(0,0,1,1,2,3,3,4,4,5,5,6)[n.key%12]-6 else when(n.key) {57->-8;62->-5;64->-4;66->-3;67->-2;69->-1
                 71->0;72->1;74->2;76->3;77->4;79->5;else->0}
             val y=mid-steps*s/2
             val cents=report?.delta(i,n)
@@ -203,18 +211,24 @@ class Staff(context:Context, private val score:Score, private val firstBar:Int,
                 cents>0 -> Red
                 else -> Blue
             }
+            if(custom && steps>=6)for(j in 6..steps step 2)line(x-6,mid-j*s/2,x+6,mid-j*s/2)
+            if(custom && n.key%12 in listOf(1,3,6,8,10))glyph("\uE262",x-12,y,color)
             if(steps<=-6)for(j in -6 downTo steps step 2)
                 line(x-6,mid-j*s/2,x+6,mid-j*s/2)
             val tied=score.id=="Ode" && n.bar==12 && n.beat==4.0
             glyph(if(n.length>=2 && !tied)"\uE0A3" else "\uE0A4",x-4.1f,y,color)
             val up=steps<0
             val stem=x+(if(up)3.7f else -3.7f)
-            val beam=n.length<=.5 && (span==1 || n.bar in 10..11)
+            val beam=!custom && n.length<=.5 && (span==1 || n.bar in 10..11)
             val end=if(beam) (if(up)34f else 71f) else if(up) min(mid,y-24) else y+24
-            line(stem,y,stem,end,1f,color)
+            if(!custom || n.length<4)line(stem,y,stem,end,1f,color)
             if(beam) beams.getOrPut(n.bar*4+n.beat.toInt()){mutableListOf()}.add(stem to end)
+            else if(custom && n.length<.99){
+                val flag=when{ n.length<.24->if(up)"\uE244" else "\uE245";n.length<.49->if(up)"\uE242" else "\uE243";else->if(up)"\uE240" else "\uE241"}
+                glyph(flag,stem-.4f,end,color)
+            }
             else if(n.length==.5)glyph("\uE240",stem-.4f,end,color)
-            if(n.length==1.5)glyph("\uE1E7",x+6,if(steps%2==0)y-3.5f else y,color)
+            if(n.length==1.5 || custom&&n.length in listOf(.375,.75,3.0))glyph("\uE1E7",x+6,if(steps%2==0)y-3.5f else y,color)
             if(tied || (score.id=="Ode" && n.bar==13 && n.beat==2.0)) {
                 val start=if(tied)x else left+9
                 if(!tied) {glyph("\uE0A4",start-4,y);line(start+3.7f,y,start+3.7f,y-24)}

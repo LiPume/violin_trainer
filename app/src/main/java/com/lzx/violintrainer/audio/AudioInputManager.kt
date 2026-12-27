@@ -60,6 +60,9 @@ class AudioInputManager(private val context: Context) {
     private val main=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
     private val version=AtomicInteger()
+    @Volatile var rehearsal=false
+    @Volatile var targetMode=0
+    @Volatile var calibration=442
     fun hasPermission() = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED
     fun stopListening() { version.incrementAndGet() }
     fun close(){stopListening(); worker.shutdown()}
@@ -94,6 +97,7 @@ class AudioInputManager(private val context: Context) {
                 try {
                     Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
                     val detector=Detector()
+                    val ensemble=Ensemble()
                     val ratio=input.sampleRate/RATE
                     val block=ShortArray(HOP*ratio)
                     val mono=ShortArray(HOP)
@@ -115,7 +119,7 @@ class AudioInputManager(private val context: Context) {
                             val k=i*3
                             mono[i]=((block[k]+block[k+1]+block[k+2])/3).toShort()
                         }
-                        val f=detector.add(mono)
+                        val f=if(!record && rehearsal)ensemble.add(mono,calibration,targetMode) else detector.add(mono)
                         if(record) {
                             events.add(f)
                             mono.copyInto(tape,pos)

@@ -1,6 +1,12 @@
 # 弦音 · Violin Trainer
 
-Android 8.0 及以上的离线小提琴练习工具。Kotlin、原生 View 和 Canvas。只申请麦克风权限，无服务器依赖。
+[安装包与版本说明](https://github.com/LiPume/violin_trainer/releases) · [Android 1.2 APK](https://github.com/LiPume/violin_trainer/releases/download/android-v1.2/ViolinTrainer-1.2.apk) · [Mac 0.1.0 DMG](https://github.com/LiPume/violin_trainer/releases/download/desktop-v0.1.0/Xianyin-macOS-Universal-0.1.0.dmg)
+
+个人离线练琴工具。Android 8.0 及以上，只申请麦克风权限。Mac 包未公证，系统拦截时请使用免安装版。版本详情见 [手机说明](docs/android-1.2.md) 和 [电脑说明](docs/desktop-0.1.0.md)。
+
+## 从电脑到手机
+
+电脑导出单声部 MusicXML 后，保存到手机，在练习页点“导入乐谱”。可选用已安装的 [Audiveris](https://github.com/Audiveris/audiveris) 处理 PDF 或较复杂谱图。在 Mac 项目根目录运行 `bash desktop/audiveris.sh`，选谱后在输出目录中打开 .omr 校对并重新导出 .mxl。手机可直接导入只有一份谱面的 MXL。此工具独立安装，未打包进应用。
 
 ## 电脑乐谱夹 · 试用版
 
@@ -29,7 +35,7 @@ Mac 上双击项目根目录里的 `打开乐谱.command`。其他系统用浏�
 - **练习** 点曲名选择《欢乐颂》或克莱采尔四组练习之一。开节拍时等四拍再演奏，建议用耳机。谱面指示按预设速度移动，关节拍可以自由演奏。结束时点完成录音。单次上限三分钟，退至后台会停止采集。
 - **复盘** 谱面数字表示相对十二平均律目标的音分偏差，正数偏高，负数偏低。绿色为 ±10 音分内，问号表示未匹配或音名不一致。点音符回听，或播放整段。每首只保留最近一份有效录音及分析数据，存在应用私有的 noBackupFilesDir 下，可在复盘页删除。卸载会丢失录音。
 
-目前只分析单声部。谱面光标是节拍提示，录后使用音高序列对齐。连续同音、伴奏、强揉弦、漏音和八度跳变仍可能误判。Android 端未实现自由导入、拍照识谱、实时跟谱或节奏评分。
+目前只分析单声部。谱面光标是节拍提示，录后使用音高序列对齐。连续同音、伴奏、强揉弦、漏音和八度跳变仍可能误判。支持个人练习日历、偏差集中段循环回听。抗干扰开关仅影响调音器。导入谱按简化谱位显示，不还原完整排版。Android 暂不支持直接拍照识谱、实时跟谱或节奏评分。
 
 ## 构建与验证
 
@@ -51,7 +57,7 @@ CHECK_VIOLIN_DEMOS=1 bash tools/build_local.sh
 
 ## 依赖与谱源
 
-- 基频使用 [TarsosDSP v2.6.0](https://github.com/JorenSix/TarsosDSP/tree/28d3f6b1b7ec7f4bc81166d22f94225c05684dcf) 的原版 Yin、PitchDetector、PitchDetectionResult。GPL v3 文本随包提供。项目尚未对外发布，外部分发前需核对许可证及对应源码提供要求。
+- 基频使用 [TarsosDSP v2.6.0](https://github.com/JorenSix/TarsosDSP/tree/28d3f6b1b7ec7f4bc81166d22f94225c05684dcf) 的原版 Yin、PitchDetector、PitchDetectionResult。GPL v3 文本随包提供。对应源代码和构建脚本随本版本提供。
 - 乐谱使用 [Bravura](https://github.com/steinbergmedia/bravura) 原始字体，SIL OFL 1.1。许可与谱源可在 A4 设置中查看。
 - 《欢乐颂》据 George Grove 1882 年版 Beethoven’s Ninth Symphony (Choral) 第 44 页谱例 35。克莱采尔第 2 首据 G. Schirmer 1894 年 E. Singer 编订版第 4 页，含节奏和长音改编。
 - 手机与 [离线工具](tools/violin_check/README.md) 使用相同的两份 CSV。手机采用 Kotlin 实现的 Needleman–Wunsch 对齐，离线参考程序使用 Parangonar 和双检测器。两条分析路径的输出有差异。

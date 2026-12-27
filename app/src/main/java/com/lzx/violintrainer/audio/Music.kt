@@ -16,10 +16,10 @@ fun target(note: Double, mode: Int): Int = when (mode) {
     else -> mode
 }
 
-data class Note(val bar: Int, val beat: Double, val length: Double, val key: Int) {
-    val start get() = (bar-1)*4 + beat-1
+data class Note(val bar: Int, val beat: Double, val length: Double, val key: Int, val start:Double=(bar-1)*4+beat-1)
+data class Score(val id: String, val title: String, val tempo: Int, val notes: List<Note>, val widths:List<Double> = emptyList(), val pulseCount:Int=4,val firstBar:Int=1) {
+    fun number(index:Int)=notes[index].bar+firstBar-1
 }
-data class Score(val id: String, val title: String, val tempo: Int, val notes: List<Note>)
 
 fun score(id: String, title: String, data: String): Score {
     val notes = data.lineSequence().filter { it.startsWith("$id,") }.map {
