@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; connect-src 'none'; object-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'">
+<title>弦音 · 乐谱夹</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="vendor/abcjs-basic-min.js"></script>
+<script defer src="scan.js"></script>
+<script defer src="score.js"></script>
+<!-- local-library -->
+<script defer src="editor.js"></script>
+</head>
+<body>
+<aside>
+  <div class="brand"><span>𝄞</span> 弦音</div>
+  <button class="primary import" id="import">＋　导入谱图</button>
+  <input type="file" id="files" multiple accept="image/jpeg,image/png,image/webp" hidden>
+  <h3>乐谱夹</h3><nav id="library"></nav>
+  <footer><span id="state" role="status">保存在本机</span><button id="remove" hidden>移除本页</button></footer>
+</aside>
+<main>
+  <section id="empty"><div class="big">𝄞</div><h1>把乐谱拖到这里</h1><p>支持单行高音谱表的 JPG、PNG 和 WebP 图片。</p><button class="primary" id="choose">选择谱图</button></section>
+  <div id="editor" hidden>
+    <header><h1 id="title"></h1><div class="buttons"><button id="full">整页对照</button><button id="export" class="primary">导出乐谱</button></div></header>
+    <div class="toolbar"><div class="buttons" id="rows"></div><div class="buttons"><select id="key" aria-label="本行调号"></select><select id="meter" aria-label="本行拍号"></select><button id="applyPage">应用到本页</button></div></div>
+    <article>
+      <div class="label"><h2>原谱</h2><button id="insert">＋ 补音</button><span id="hint">点击音符定位</span><button class="push" id="zoom">放大</button></div>
+      <div id="crop"><div id="source"><img id="image" alt="原谱"><div id="spots"></div></div></div>
+      <div class="label split"><h2>电子谱</h2><span id="check"></span><button class="push" id="undo">撤销</button><button id="done">标为已校对</button></div>
+      <div id="scoreScroll"><div id="score"></div></div>
+      <div class="controls">
+        <span id="note"></span>
+        <div class="buttons"><button id="down" title="低一级 ↓">↓</button><button id="up" title="高一级 ↑">↑</button></div>
+        <select id="acc" aria-label="临时记号"><option value="">随谱</option><option value="1">♯ 升</option><option value="-1">♭ 降</option><option value="0">♮ 还原</option></select>
+        <select id="length" aria-label="音符时值"></select>
+        <select id="tuple" aria-label="连音"><option value="0">常规</option><option value="3">三连音</option><option value="5">五连音</option></select>
+        <button id="rest">休止</button><button id="tie">延音</button><button id="bar">前置小节线</button><button class="danger push" id="delete">删除</button>
+      </div>
+    </article>
+    <div class="bottom"><span id="guide">← → 选音　 ↑ ↓ 改音高</span><div class="buttons"><button id="prev">上一行</button><button id="next">下一行　→</button></div></div>
+  </div>
+</main>
+<dialog id="preview"><div class="label"><h2>整页对照</h2><button class="push" id="close">关闭</button></div><div id="sheet"></div></dialog>
+<dialog id="download"><h2>导出 MusicXML</h2><p id="progress"></p><p>草稿仅保留音符、时值与小节等基本信息。请核对临时记号、休止、连音和拍号。</p><div class="buttons"><button id="cancel">取消</button><button id="rowXML">本行</button><button id="pageXML">本页</button><button class="primary" id="pieceXML">整首</button></div></dialog>
+<div role="status" id="toast" hidden></div>
+</body>
+</html>

@@ -39,3 +39,7 @@ temp/
 # Local recordings and personal screenshots
 /demo/*.m4a
 /参考/
+
+# Private score scans and local review library
+/谱子测试/
+/desktop/work/
