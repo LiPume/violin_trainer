@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <PDFKit/PDFKit.h>
 #import <WebKit/WebKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -14,6 +15,38 @@
 - (void)exportMusic:(id)sender { [self.web evaluateJavaScript:@"if(!document.getElementById('editor').hidden)document.getElementById('export').click()" completionHandler:nil]; }
 - (void)undoEdit:(id)sender { [self.web evaluateJavaScript:@"document.getElementById('undo').click()" completionHandler:nil]; }
 
+- (void)importPDF:(id)sender {
+    NSOpenPanel *panel=NSOpenPanel.openPanel;
+    panel.allowedContentTypes=@[UTTypePDF];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result){
+        if(result!=NSModalResponseOK)return;
+        PDFDocument *doc=[[PDFDocument alloc] initWithURL:panel.URL];
+        if(!doc || [doc isLocked] || doc.pageCount<1 || doc.pageCount>20){
+            [self.web evaluateJavaScript:@"toast('请选择未加密、不超过 20 页的 PDF')" completionHandler:nil];
+            return;
+        }
+        NSString *name=panel.URL.lastPathComponent.stringByDeletingPathExtension;
+        [self loadDocument:doc page:0 title:name];
+    }];
+}
+- (void)loadDocument:(PDFDocument *)doc page:(NSUInteger)i title:(NSString *)name {
+    if(i>=doc.pageCount)return;
+    PDFPage *page=[doc pageAtIndex:i];
+    NSRect bounds=[page boundsForBox:kPDFDisplayBoxCropBox];
+    CGFloat scale=2200.0/MAX(1.0,MAX(bounds.size.width,bounds.size.height));
+    NSImage *image=[page thumbnailOfSize:NSMakeSize(ceil(bounds.size.width*scale),ceil(bounds.size.height*scale)) forBox:kPDFDisplayBoxCropBox];
+    NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithData:image.TIFFRepresentation];
+    NSData *data=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if(!data)return;
+    NSDictionary *args=@{@"name":[NSString stringWithFormat:@"%@-%03lu.png",name,(unsigned long)(i+1)],
+        @"encoded":[data base64EncodedStringWithOptions:0]};
+    NSString *js=@"const buf=Uint8Array.from(atob(encoded),v=>v.charCodeAt(0));await importFiles([new File([buf],name,{type:'image/png',lastModified:0})]);return true;";
+    [self.web callAsyncJavaScript:js arguments:args inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id value,NSError *err){
+        if(err)[NSApp presentError:err];
+        else [self loadDocument:doc page:i+1 title:name];
+    }];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSMenu *bar = [[NSMenu alloc] init];
     NSMenu *app = [[NSMenu alloc] initWithTitle:@"弦音"];
@@ -23,7 +56,8 @@
     [app addItemWithTitle:@"退出弦音" action:@selector(terminate:) keyEquivalent:@"q"];
     NSMenu *file = [[NSMenu alloc] initWithTitle:@"乐谱"];
     [bar addItemWithTitle:@"乐谱" action:nil keyEquivalent:@""].submenu = file;
-    [file addItemWithTitle:@"导入谱图…" action:@selector(importImages:) keyEquivalent:@"o"].target = self;
+    [file addItemWithTitle:@"导入乐谱…" action:@selector(importImages:) keyEquivalent:@"o"].target = self;
+    [file addItemWithTitle:@"导入 PDF…" action:@selector(importPDF:) keyEquivalent:@"p"].target = self;
     [file addItemWithTitle:@"导出 MusicXML…" action:@selector(exportMusic:) keyEquivalent:@"s"].target = self;
     [file addItemWithTitle:@"撤销校对" action:@selector(undoEdit:) keyEquivalent:@"z"].target = self;
     [file addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"w"];
@@ -57,7 +91,7 @@
 - (void)webView:(WKWebView *)webView runOpenPanelWithParameters:(WKOpenPanelParameters *)params initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))reply {
     NSOpenPanel *panel = NSOpenPanel.openPanel;
     panel.allowsMultipleSelection = params.allowsMultipleSelection;
-    panel.allowedContentTypes = @[UTTypePNG,UTTypeJPEG,UTTypeWebP];
+    panel.allowedContentTypes = @[UTTypePNG,UTTypeJPEG,UTTypeWebP,UTTypeAudio,UTTypeXML,[UTType typeWithFilenameExtension:@"musicxml"] ?: UTTypeXML];
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r){
         reply(r==NSModalResponseOK ? panel.URLs : nil);
     }];

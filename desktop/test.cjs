@@ -51,3 +51,22 @@ test("per-system meter changes and a complete five-beat rest",()=>{
   assert.match(xml,/<rest measure="yes"\/><duration>600/);
   assert.match(Score.abc(p,p.rows[1]),/K:Bb\nZ/);
 });
+const {PitchDetector}=require("./vendor/pitchy.js");
+const {Practice}=require("./analysis.js");
+test("isolated tone, silence and one missing event",()=>{
+  const sr=48000,d=PitchDetector.forFloat32Array(2048);
+  const samples=Float32Array.from({length:sr},(_,i)=>.28*Math.sin(2*Math.PI*442*i/sr));
+  const notes=Practice.events(samples,sr,442,d);
+  assert.equal(notes.length,1);assert(Math.abs(notes[0].pitch-69)<.03);
+  assert.equal(Practice.events(new Float32Array(sr),sr,442,d).length,0);
+  const result=Practice.align([{key:62,beat:0},{key:69,beat:1}],notes);
+  assert.equal(result.tuned.length,1);assert.equal(result.pairs[0].start,undefined);
+});
+test("rate and isolate a repeated intonation problem without marking missing notes flat",()=>{
+  const notes=Array.from({length:8},(_,i)=>({beat:i,key:69}));
+  const played=notes.map((n,i)=>({pitch:i>=3&&i<6?69.24:69,start:i,end:i+.8}));
+  const r=Practice.align(notes,played);
+  assert.equal(r.rhythm,100);assert.equal(r.score,63);
+  assert.deepEqual(r.worst.map(n=>n.start),[3,5]);
+  assert.equal(Practice.align(notes,[]).score,null);
+});

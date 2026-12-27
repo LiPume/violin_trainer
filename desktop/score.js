@@ -62,7 +62,7 @@ const escape=s=>String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replace
 function musicXML(pages) {
   let xml='<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>'+escape(pages[0].piece)+'</work-title></work>'+
     '<part-list><score-part id="P1"><part-name>Violin</part-name></score-part></part-list><part id="P1">\n';
-  let k=0,prevKey,prevMeter,prevTie=false;
+  let k=(pages[0].firstBar||1)-1,prevKey,prevMeter,prevTie=false;
   for(const page of pages)for(const row of page.rows){
     let first=true;
     for(const {num,den,key,items} of measures(page,row)){
@@ -103,5 +103,5 @@ function initRow(row){
   }
   return row;
 }
-scope.Score={KEYS,lengths,pitch,abc,musicXML,measures,initRow};
+scope.Score={KEYS,lengths,pitch,alter,abc,musicXML,measures,initRow};
 })(typeof module==="object"?module.exports:window);

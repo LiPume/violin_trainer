@@ -1,14 +1,18 @@
 # 弦音 · Violin Trainer
 
-[安装包与版本说明](https://github.com/LiPume/violin_trainer/releases) · [Android 1.2 APK](https://github.com/LiPume/violin_trainer/releases/download/android-v1.2/ViolinTrainer-1.2.apk) · [Mac 0.1.0 DMG](https://github.com/LiPume/violin_trainer/releases/download/desktop-v0.1.0/Xianyin-macOS-Universal-0.1.0.dmg)
+[安装包与版本说明](https://github.com/LiPume/violin_trainer/releases) · [Android 1.2 APK](https://github.com/LiPume/violin_trainer/releases/download/android-v1.2/ViolinTrainer-1.2.apk) · [Mac 0.2.0 DMG](https://github.com/LiPume/violin_trainer/releases/download/desktop-v0.2.0/Xianyin-macOS-Universal-0.2.0.dmg)
 
-个人离线练琴工具。Android 8.0 及以上，只申请麦克风权限。Mac 包未公证，系统拦截时请使用免安装版。版本详情见 [手机说明](docs/android-1.2.md) 和 [电脑说明](docs/desktop-0.1.0.md)。
+个人离线练琴工具。Android 8.0 及以上，只申请麦克风权限。Mac 包未公证，系统拦截时请使用免安装版。版本详情见 [手机说明](docs/android-1.2.md) 和 [电脑说明](docs/desktop-0.2.0.md)。
 
 ## 从电脑到手机
 
 电脑导出单声部 MusicXML 后，保存到手机，在练习页点“导入乐谱”。可选用已安装的 [Audiveris](https://github.com/Audiveris/audiveris) 处理 PDF 或较复杂谱图。在 Mac 项目根目录运行 `bash desktop/audiveris.sh`，选谱后在输出目录中打开 .omr 校对并重新导出 .mxl。手机可直接导入只有一份谱面的 MXL。此工具独立安装，未打包进应用。
 
-## 电脑乐谱夹 · 试用版
+## 电脑个人练习 0.2.0
+
+首次打开可试练 D 大调音阶。导入单声部 MusicXML 或图片后，点击「开始练习」录制或导入音频。支持调音、节拍、音准与节奏复盘、相对响度、片段循环、降速重练、录音删除和练习日历。算法说明与实机限制见 [版本说明](docs/desktop-0.2.0.md)。音高检测使用 [Pitchy](https://github.com/ianprime0509/pitchy) 和 [fft.js](https://github.com/indutny/fft.js)，许可随 desktop/vendor/pitchy.js 保留。Mac 应用还可通过乐谱菜单导入 PDF。
+
+## 电脑乐谱夹
 
 Mac 上双击项目根目录里的 `打开乐谱.command`。其他系统用浏览器打开 [desktop/index.html](desktop/index.html)。识谱和排版都在浏览器本地完成。新克隆的项目不包含私人曲谱。
 

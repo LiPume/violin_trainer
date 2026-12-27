@@ -9,26 +9,31 @@
 <script defer src="vendor/abcjs-basic-min.js"></script>
 <script defer src="scan.js"></script>
 <script defer src="score.js"></script>
+<script defer src="vendor/pitchy.js"></script>
+<script defer src="analysis.js"></script>
 <!-- local-library -->
 <script defer src="editor.js"></script>
+<script defer src="studio.js"></script>
 </head>
 <body>
 <aside>
   <div class="brand"><span>𝄞</span> 弦音</div>
-  <button class="primary import" id="import">＋　导入谱图</button>
-  <input type="file" id="files" multiple accept="image/jpeg,image/png,image/webp" hidden>
+  <button class="primary import" id="import">＋　导入乐谱</button>
+  <input type="file" id="files" multiple accept="image/jpeg,image/png,image/webp,.musicxml,.xml" hidden>
+  <button class="utility" id="tools">调音与节拍</button>
+  <button class="utility" id="diary">练习日历</button>
   <h3>乐谱夹</h3><nav id="library"></nav>
   <footer><span id="state" role="status">保存在本机</span><button id="remove" hidden>移除本页</button></footer>
 </aside>
 <main>
-  <section id="empty"><div class="big">𝄞</div><h1>把乐谱拖到这里</h1><p>支持单行高音谱表的 JPG、PNG 和 WebP 图片。</p><button class="primary" id="choose">选择谱图</button></section>
+  <section id="empty"><div class="big">𝄞</div><h1>把乐谱拖到这里</h1><p>选择单声部 MusicXML 或 JPG、PNG、WebP 谱图。</p><button class="primary" id="choose">选择乐谱</button> <button id="scale">试练 D 大调音阶</button></section>
   <div id="editor" hidden>
-    <header><h1 id="title"></h1><div class="buttons"><button id="full">整页对照</button><button id="export" class="primary">导出乐谱</button></div></header>
+    <header><h1 id="title"></h1><div class="buttons"><button id="study" class="green">开始练习</button><button id="full">整页对照</button><button id="export" class="primary">导出乐谱</button></div></header>
     <div class="toolbar"><div class="buttons" id="rows"></div><div class="buttons"><select id="key" aria-label="本行调号"></select><select id="meter" aria-label="本行拍号"></select><button id="applyPage">应用到本页</button></div></div>
     <article>
       <div class="label"><h2>原谱</h2><button id="insert">＋ 补音</button><span id="hint">点击音符定位</span><button class="push" id="zoom">放大</button></div>
       <div id="crop"><div id="source"><img id="image" alt="原谱"><div id="spots"></div></div></div>
-      <div class="label split"><h2>电子谱</h2><span id="check"></span><button class="push" id="undo">撤销</button><button id="done">标为已校对</button></div>
+      <div class="label split"><h2>电子谱</h2><button hidden id="addAfter">＋ 补音</button><span id="check"></span><button class="push" id="undo">撤销</button><button id="done">标为已校对</button></div>
       <div id="scoreScroll"><div id="score"></div></div>
       <div class="controls">
         <span id="note"></span>
@@ -44,6 +49,27 @@
 </main>
 <dialog id="preview"><div class="label"><h2>整页对照</h2><button class="push" id="close">关闭</button></div><div id="sheet"></div></dialog>
 <dialog id="download"><h2>导出 MusicXML</h2><p id="progress"></p><p>草稿仅保留音符、时值与小节等基本信息。请核对临时记号、休止、连音和拍号。</p><div class="buttons"><button id="cancel">取消</button><button id="rowXML">本行</button><button id="pageXML">本页</button><button class="primary" id="pieceXML">整首</button></div></dialog>
+<dialog id="studio">
+  <div class="practiceHead">
+    <div class="label"><h2 id="studioName">个人练习</h2><button class="push" id="exitStudio">返回</button></div>
+    <div class="buttons">
+      <select id="scope" aria-label="练习范围"><option value="row">当前行</option><option value="page">本页</option><option value="all">整首</option><option value="focus" hidden>偏差段</option></select>
+      <label>A4 <input type="number" id="reference" value="442" min="400" max="480"> Hz</label>
+      <label><input type="number" id="tempo" value="80" min="30" max="240"> BPM</label>
+      <button id="tick">开节拍</button><button class="green" id="mic">开始录音</button>
+      <button id="loadTake">导入录音</button><button id="recentTake" hidden>上次录音</button><input id="audioFile" type="file" accept="audio/*,.m4a,.wav" hidden>
+    </div>
+    <div id="feedback" role="status"></div>
+    <div id="listening" hidden>
+      <audio id="player" controls></audio>
+      <button id="repeat">循环偏差段</button><button id="again">慢练这段</button><button id="discard" class="danger">删除录音</button>
+    </div>
+  </div>
+  <div id="practiceScore"></div>
+</dialog>
+<dialog id="journal"><h2>练习日历</h2><input type="date" id="practiceDate"><div id="sessions"></div>
+<textarea id="memo" placeholder="今天练了什么？下次想改进什么？"></textarea>
+<div class="buttons"><button id="clearDay">清空当天</button><button id="saveDay" class="push primary">保存并返回</button></div></dialog>
 <div role="status" id="toast" hidden></div>
 </body>
 </html>

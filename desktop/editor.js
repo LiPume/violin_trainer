@@ -74,6 +74,10 @@ function sourceBox(p,r){
   return {x,y,w:right-x,h:bottom-y};
 }
 function showSource(){
+  $("crop").hidden=!!page.digital;
+  $("source").parentElement.previousElementSibling.hidden=!!page.digital;
+  $("addAfter").hidden=!page.digital;
+  if(page.digital)return;
   const r=row(),b=sourceBox(page,r);
   Object.assign($("source").style,{aspectRatio:b.w+"/"+b.h,width:zoom*100+"%"});
   Object.assign($("image").style,{left:-b.x/b.w*100+"%",top:-b.y/b.h*100+"%",width:100*page.w/b.w+"%"});
@@ -172,6 +176,10 @@ $("source").onclick=e=>{
     index=r.notes.indexOf(n);adding=false;
   });
 };
+$("addAfter").onclick=()=>edit((n,r)=>{
+  const copy=n?{...n,cut:false,tie:false}:{step:4,len:12};
+  index=n?index+1:0;r.notes.splice(index,0,copy);
+});
 $("insert").onclick=()=>{adding=!adding;showSource()};
 $("zoom").onclick=()=>{zoom=zoom===1?1.65:1;showSource();select(index)};
 $("prev").onclick=()=>openPage(page,rowIndex-1);
@@ -207,7 +215,7 @@ $("full").onclick=()=>{
     const b=sourceBox(page,r);
     Object.assign(src.style,{aspectRatio:b.w+"/"+b.h,overflow:"hidden",position:"relative"});
     Object.assign(img.style,{position:"absolute",width:100*page.w/b.w+"%",left:-b.x/b.w*100+"%",top:-b.y/b.h*100+"%"});
-    img.src=page.src;src.append(img);box.append(src,music);$("sheet").append(box);
+    img.src=page.src;src.append(img);src.hidden=!!page.digital;box.append(src,music);$("sheet").append(box);
     engrave(music,r);music.style.minWidth="0";
     box.onclick=()=>{$("preview").close();openPage(page,i)};
   });
@@ -232,12 +240,12 @@ function download(list,label){
   a.href=URL.createObjectURL(new Blob([xml],{type:"application/vnd.recordare.musicxml+xml"}));
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);$("download").close();
 }
-$("rowXML").onclick=()=>download([{...page,rows:[row()]}],"第"+(rowIndex+1)+"行");
+$("rowXML").onclick=()=>download([{...page,firstBar:(page.firstBar||1)+page.rows.slice(0,rowIndex).reduce((t,r)=>t+Score.measures(page,r).length,0),rows:[row()]}],"第"+(rowIndex+1)+"行");
 $("pageXML").onclick=()=>download([page],"第"+(piecePages().indexOf(page)+1)+"页");
 $("pieceXML").onclick=()=>download(piecePages(),"全曲");
 $("remove").onclick=()=>{
   if(page.builtin||!confirm("从乐谱夹移除这一页和它的校对记录？原图文件会保留。"))return;
-  save(page,true);pages.splice(pages.indexOf(page),1);openPage(pages[0]);
+  removeAudio(page);save(page,true);pages.splice(pages.indexOf(page),1);openPage(pages[0]);
 };
 document.addEventListener("keydown",e=>{
   if(!page||document.querySelector("dialog[open]")||e.target.matches("select,input"))return;
@@ -253,6 +261,16 @@ function readURL(file){
 async function importFiles(files){
   let first,fail=0;
   for(const file of Array.from(files).sort((a,b)=>a.name.localeCompare(b.name,"zh",{numeric:true}))){
+    if(/\.(musicxml|xml)$/i.test(file.name)){
+      try{
+        if(file.size>2000000)throw Error("文件过大");
+        const item=readMusicXML(await file.text(),file);
+        const prior=pages.find(p=>p.id===item.id);
+        if(!prior){pages.push(item);save(item)}
+        first??=prior||item;
+      }catch(e){console.error(e);fail++}
+      continue;
+    }
     if(!/^image\/(jpeg|png|webp)$/.test(file.type)||file.size>25*1024*1024){fail++;continue}
     try{
       const id=[file.name,file.size,file.lastModified].join("#");
@@ -286,7 +304,7 @@ async function start(){
     const rec=records.find(a=>a.id===p.id);
     pages.push(Object.assign(p,rec||{},{builtin:true}));
   }
-  pages.push(...records.filter(a=>a.src).sort((a,b)=>a.name.localeCompare(b.name,"zh",{numeric:true})));
+  pages.push(...records.filter(a=>a.src||a.digital).sort((a,b)=>a.name.localeCompare(b.name,"zh",{numeric:true})));
   openPage(pages[0]);
 }
 start();
