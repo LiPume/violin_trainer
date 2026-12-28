@@ -248,6 +248,42 @@ class MusicTest {
         }
     }
 
+    @Test fun scalesAndArpeggiosBuildAndSynthesizeCleanly() {
+        for (k in Scales.majorKeys) {
+            val sc1 = Scales.buildScore(k, Scales.Pattern.MAJOR, 1, 60)
+            assertEquals(15, sc1.notes.size)
+            assertEquals(k.tonicMidi, sc1.notes.first().key)
+            assertEquals(k.tonicMidi + 12, sc1.notes[7].key)
+            assertEquals(k.tonicMidi, sc1.notes.last().key)
+
+            val sc2 = Scales.buildScore(k, Scales.Pattern.MAJOR, 2, 72)
+            assertEquals(29, sc2.notes.size)
+            assertEquals(k.tonicMidi + 24, sc2.notes[14].key)
+
+            val arp = Scales.buildScore(k, Scales.Pattern.ARPEGGIO, 1, 60)
+            assertEquals(7, arp.notes.size)
+            assertEquals(4, arp.notes[1].key - arp.notes[0].key)
+        }
+        for (k in Scales.minorKeys) {
+            val mel = Scales.buildScore(k, Scales.Pattern.MINOR_MELODIC, 1, 60)
+            assertEquals(15, mel.notes.size)
+            assertEquals(9, mel.notes[5].key - mel.notes[0].key)
+            assertEquals(11, mel.notes[6].key - mel.notes[0].key)
+            assertEquals(10, mel.notes[8].key - mel.notes[0].key)
+            assertEquals(8, mel.notes[9].key - mel.notes[0].key)
+
+            val minArp = Scales.buildScore(k, Scales.Pattern.ARPEGGIO, 1, 60)
+            assertEquals(3, minArp.notes[1].key - minArp.notes[0].key)
+        }
+
+        val gMaj = Scales.buildScore(Scales.majorKeys.first(), Scales.Pattern.MAJOR, 1, 60)
+        val pcm = Scales.renderPlayAlongPcm(gMaj, 60, 442, true)
+        assertTrue(pcm.size > RATE * 15)
+        // Verify non-silent audio output with safe headroom (no clipping)
+        val peak = pcm.maxOf { abs(it.toInt()) }
+        assertTrue("Expected audible peak, got $peak", peak in 4000..30000)
+    }
+
     @Test fun localMusicXmlSmokeTest() {
         val dir = System.getenv("LOCAL_SCORE_TESTS") ?: return
         for (file in File(dir).listFiles().orEmpty().filter { it.extension == "musicxml" }) {

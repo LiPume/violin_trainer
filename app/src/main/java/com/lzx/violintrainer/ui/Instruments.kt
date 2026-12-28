@@ -12,15 +12,16 @@ import java.util.Locale
 import kotlin.math.*
 
 private val pale = Color.rgb(165, 188, 214)
+private val vividGreen = Color.rgb(110, 231, 85)
+private val inTuneBand = Color.rgb(30, 68, 52)
 
 /**
- * Pro Violin Tuner Dial modeled after reference precision tuner UI:
- * - Upper charcoal semi-circular gauge (-50..+50c, highlighted +/-tol green band, bold red needle,
- *   large digital cent readout box, adjacent note labels, NOISY anti-interference indicator)
- * - Middle charcoal band with massive centered note name + Do-Re-Mi-Fa-Sol-La-Si solfege badge
- * - Lower dark grid with real-time scrolling pitch curve (+/-10c safe band + note labels) & live waveform bars
+ * Violin Trainer 2.1 Pro Tuner Dial:
+ * - Note Name (A4) OR Solfege (La) as a clean toggle — ONE massive centered hero label!
+ * - Entire middle band & giant note glow vivid green the instant pitch lands in tolerance!
+ * - Auto-listens immediately when opened; tap dial anywhere to pause/freeze or resume.
  */
-class Dial(context: Context) : View(context) {
+class Dial(context: Context, private val onTapToggle: (() -> Unit)? = null) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private data class TracePt(val cents: Double, val label: String?)
     private val trace = mutableListOf<TracePt?>()
@@ -30,15 +31,34 @@ class Dial(context: Context) : View(context) {
     private var reading: Double? = null
     private var isNoisy = false
     private var ref = 442
-    private var mode = 0
+    private var mode = -1
+    private var showSolfege = false
     private var listening = false
     private var lastTarget = -1
     private var ticks = 0
 
-    fun reset(a: Int, selection: Int, live: Boolean, limit: Int, rehearsal: Boolean) {
+    init {
+        isClickable = true
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.action == MotionEvent.ACTION_UP) {
+            onTapToggle?.invoke()
+            performClick()
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    fun reset(a: Int, selection: Int, live: Boolean, limit: Int, rehearsal: Boolean, solfegeMode: Boolean) {
         ref = a
         mode = selection
         listening = live
+        showSolfege = solfegeMode
         filter = DisplayPitch(rehearsal)
         tolerance = limit
         trace.clear()
@@ -67,11 +87,14 @@ class Dial(context: Context) : View(context) {
         }
         trace.add(reading?.let {
             val c = (it - key!!) * 100.0
-            TracePt(c, if (switched) name(key).dropLast(1) else null)
+            val lbl = if (switched) (if (showSolfege) solfege(key) else name(key).dropLast(1)) else null
+            TracePt(c, lbl)
         })
         while (trace.size > 110) trace.removeAt(0)
         invalidate()
     }
+
+    private fun displayLabel(k: Int) = if (showSolfege) solfege(k) else name(k)
 
     override fun onDraw(c: Canvas) {
         val scale = width / 360f
@@ -79,13 +102,17 @@ class Dial(context: Context) : View(context) {
         c.scale(scale, scale)
         val h = height / scale
 
-        // Clip outer rounded card
         val cardPath = Path().apply { addRoundRect(0f, 0f, 360f, h, 18f, 18f, Path.Direction.CW) }
         c.save()
         c.clipPath(cardPath)
 
-        val upperH = 198f
-        val midH = 100f
+        val pitch = reading
+        val key = pitch?.let { target(it, mode) } ?: mode.takeIf { it > 0 }
+        val cents = if (pitch != null && key != null) ((pitch - key) * 100.0).roundToInt() else null
+        val inZone = cents != null && inTune(cents, tolerance)
+
+        val upperH = 194f
+        val midH = 104f
         val lowerTop = upperH + midH
 
         // 1. Upper charcoal gauge panel
@@ -93,8 +120,8 @@ class Dial(context: Context) : View(context) {
         paint.color = DialBg
         c.drawRect(0f, 0f, 360f, upperH, paint)
 
-        // 2. Middle wide charcoal band for huge note name + solfege
-        paint.color = DialMid
+        // 2. Middle wide band — glows emerald green when in tune!
+        paint.color = if (inZone) inTuneBand else DialMid
         c.drawRect(0f, upperH, 360f, lowerTop, paint)
 
         // 3. Lower dark pitch curve & waveform panel
@@ -118,52 +145,46 @@ class Dial(context: Context) : View(context) {
             c.drawText(value, x, y, paint)
         }
 
-        val pitch = reading
-        val key = pitch?.let { target(it, mode) } ?: mode.takeIf { it > 0 }
-        val cents = if (pitch != null && key != null) ((pitch - key) * 100.0).roundToInt() else null
-        val inZone = cents != null && inTune(cents, tolerance)
+        // Top badges
+        txt("A4 = ${ref}Hz", 19f, 12f, pale, true, 14f, Paint.Align.LEFT)
+        txt(if (listening) "● 自动监听" else "⏸ 已暂停(点表盘继续)", 19f, 11.5f, if (listening) vividGreen else Color.rgb(251, 191, 36), true, 180f)
+        txt("±${tolerance}¢", 19f, 12f, vividGreen, true, 346f, Paint.Align.RIGHT)
 
-        // Top left A4 badge
-        txt("A4 = ${ref}Hz", 20f, 12.5f, pale, true, 14f, Paint.Align.LEFT)
-        txt("±${tolerance}¢", 20f, 12f, Mint, true, 346f, Paint.Align.RIGHT)
-
-        // Target note & frequency header
+        // Target / live frequency line
         if (pitch != null && key != null) {
             txt(
-                "${name(key)} (${solfege(key)}): ${String.format(Locale.US, "%.1fHz", hz(pitch, ref))}",
-                42f, 14.5f, DialCyan, true
+                "${displayLabel(key)}: ${String.format(Locale.US, "%.1f Hz", hz(pitch, ref))}",
+                40f, 14f, if (inZone) vividGreen else DialCyan, true
             )
         } else if (key != null) {
             txt(
-                "目标 ${name(key)} (${solfege(key)}): ${String.format(Locale.US, "%.1fHz", hz(key.toDouble(), ref))}",
-                42f, 14.5f, pale, true
+                "目标 ${displayLabel(key)}: ${String.format(Locale.US, "%.1f Hz", hz(key.toDouble(), ref))}",
+                40f, 14f, pale, true
             )
         } else {
-            txt(if (listening) "请拉响琴弦…" else "点击下方开始调音", 42f, 14f, pale)
+            txt(if (listening) "请拉响琴弦…" else "轻触表盘恢复监听", 40f, 13.5f, pale)
         }
 
         // Precision semicircular dial
         val cx = 180f
-        val cy = 212f
-        val rOut = 132f
-        val rIn = 113f
+        val cy = 208f
+        val rOut = 130f
+        val rIn = 111f
         val maxDeg = 58f
 
-        // Safe zone wedge
         val wedgeBounds = RectF(cx - rIn + 4, cy - rIn + 4, cx + rIn - 4, cy + rIn - 4)
         val tolSweep = (tolerance / 50f) * maxDeg
-        paint.color = if (inZone) 0x368CE04B else 0x1E7CA8C8
+        paint.color = if (inZone) 0x446EE755 else 0x1E7CA8C8
         c.drawArc(wedgeBounds, 270f - tolSweep, tolSweep * 2f, true, paint)
 
-        // Ticks (-50..+50)
         for (i in -50..50) {
             val major = i % 10 == 0
             val mid = i % 5 == 0
             if (!major && !mid && i % 2 != 0) continue
             val ang = (-90.0 + (i / 50.0) * maxDeg) * PI / 180.0
             val inside = abs(i) <= tolerance
-            val len = if (major) 17f else if (mid) 11.5f else 7.5f
-            paint.color = if (inside) Mint else if (major) pale else 0x806D87A3.toInt()
+            val len = if (major) 16.5f else if (mid) 11f else 7.5f
+            paint.color = if (inside) vividGreen else if (major) pale else 0x806D87A3.toInt()
             paint.strokeWidth = if (major) 2f else 1f
             c.drawLine(
                 (cx + cos(ang) * (rOut - len)).toFloat(),
@@ -175,54 +196,53 @@ class Dial(context: Context) : View(context) {
             if (major) {
                 val tx = (cx + cos(ang) * (rOut + 12f)).toFloat()
                 val ty = (cy + sin(ang) * (rOut + 12f)).toFloat() + 4f
-                txt(i.toString(), ty, 10f, if (inside) Mint else pale, true, tx)
+                txt(i.toString(), ty, 10f, if (inside) vividGreen else pale, true, tx)
             }
         }
 
-        // Adjacent notes left/right
         if (key != null) {
-            txt(name(key - 1), 190f, 11.5f, pale, true, 16f, Paint.Align.LEFT)
-            txt(name(key + 1), 190f, 11.5f, pale, true, 344f, Paint.Align.RIGHT)
+            txt(displayLabel(key - 1), 186f, 11.5f, pale, true, 16f, Paint.Align.LEFT)
+            txt(displayLabel(key + 1), 186f, 11.5f, pale, true, 344f, Paint.Align.RIGHT)
         }
 
-        // NOISY warning lamp (left)
-        txt("NOISY", 172f, 15.5f, if (isNoisy) Color.rgb(251, 191, 36) else 0x2494A3B8, true, cx - 72f)
+        // NOISY lamp
+        txt("NOISY", 168f, 15f, if (isNoisy) Color.rgb(251, 191, 36) else 0x2494A3B8, true, cx - 72f)
 
-        // Digital cent box (right)
+        // Digital cent box
         val bx = cx + 28f
-        val by = 148f
+        val by = 144f
         val bw = 92f
         val bh = 36f
         val boxRect = RectF(bx, by, bx + bw, by + bh)
         paint.style = Paint.Style.FILL
-        paint.color = 0xCC2C3E52.toInt()
+        paint.color = if (inZone) 0xD81B4D35.toInt() else 0xCC2C3E52.toInt()
         c.drawRoundRect(boxRect, 7f, 7f, paint)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.6f
+        paint.strokeWidth = 1.7f
         paint.color = when {
             cents == null -> 0xFF51657A.toInt()
-            inZone -> Mint
+            inZone -> vividGreen
             cents > 0 -> DialNeedle
             else -> DialCyan
         }
         c.drawRoundRect(boxRect, 7f, 7f, paint)
         val centColor = when {
             cents == null -> pale
-            inZone -> Mint
+            inZone -> vividGreen
             cents > 0 -> Color.rgb(252, 165, 165)
             else -> DialCyan
         }
         val centLabel = if (cents == null) "— ¢" else "${if (cents > 0) "+" else ""}${cents}¢"
         txt(centLabel, by + 24.5f, 20f, centColor, true, bx + bw / 2f)
 
-        // Bold needle
+        // Bold Needle
         if (cents != null) {
             val clamped = cents.coerceIn(-50, 50)
             val ang = (-90.0 + (clamped / 50.0) * maxDeg) * PI / 180.0
             paint.style = Paint.Style.STROKE
             paint.strokeCap = Paint.Cap.ROUND
-            paint.strokeWidth = 3.4f
-            paint.color = if (inZone) Mint else DialNeedle
+            paint.strokeWidth = 3.5f
+            paint.color = if (inZone) vividGreen else DialNeedle
             c.drawLine(
                 cx, cy,
                 (cx + cos(ang) * (rOut - 3f)).toFloat(),
@@ -233,89 +253,73 @@ class Dial(context: Context) : View(context) {
             c.drawCircle(cx, cy, 5f, paint)
         }
 
-        // Middle band: Giant Note Name + Solfege (Do Re Mi Fa Sol La Si)
+        // SINGLE MASSIVE CENTERED HERO NOTE (OR SOLFEGE) — GLOWS VIVID GREEN WHEN IN TUNE!
         if (key != null) {
-            val noteText = name(key)
-            txt(noteText, upperH + 72f, 66f, White, true, cx - 44f)
-
-            val px = cx + 44f
-            val py = upperH + 22f
-            val pillRect = RectF(px, py, px + 96f, py + 56f)
-            paint.style = Paint.Style.FILL
-            paint.color = if (inZone) 0x2E8CE04B else 0x245CC8FF
-            c.drawRoundRect(pillRect, 10f, 10f, paint)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.2f
-            paint.color = if (inZone) Mint else DialCyan
-            c.drawRoundRect(pillRect, 10f, 10f, paint)
-
-            txt(solfege(key), py + 30f, 24f, if (inZone) Mint else Color.rgb(186, 230, 253), true, px + 48f)
-            val hint = when {
-                cents == null -> "唱名 ${solfegeNum(key)}"
-                inZone -> "简谱 ${solfegeNum(key)} · 准确"
-                cents < 0 -> "简谱 ${solfegeNum(key)} · 偏低"
-                else -> "简谱 ${solfegeNum(key)} · 偏高"
+            val hero = displayLabel(key)
+            val heroColor = when {
+                cents == null -> White
+                inZone -> vividGreen
+                cents < 0 -> DialCyan
+                else -> Color.rgb(252, 165, 165)
             }
-            txt(hint, py + 48f, 11f, pale, true, px + 48f)
-            contentDescription = "$noteText ${solfege(key)} $centLabel"
+            val heroSize = if (hero.length >= 3) 64f else 78f
+            txt(hero, upperH + 74f, heroSize, heroColor, true, cx)
+            if (cents != null) {
+                val hint = when {
+                    inZone -> "音准准确"
+                    cents < 0 -> "偏低 ${-cents}¢"
+                    else -> "偏高 +${cents}¢"
+                }
+                txt(hint, upperH + 95f, 12.5f, heroColor, true, cx)
+            }
+            contentDescription = "$hero $centLabel"
         } else {
-            txt("—", upperH + 66f, 52f, pale, true, cx)
+            txt("—", upperH + 70f, 56f, pale, true, cx)
             contentDescription = "等待拉弦"
         }
 
-        // Lower panel: Scrolling pitch trace (-40..+40c) + live waveform bars
+        // Lower panel: Scrolling pitch trace (-40..+40c) + live waveform
         val gLeft = 28f
         val gRight = 348f
         val gTop = lowerTop + 10f
         val waveH = 22f
-        val gBottom = max(gTop + 54f, h - waveH - 12f)
+        val gBottom = max(gTop + 56f, h - waveH - 12f)
         val gMid = (gTop + gBottom) / 2f
         val gHalf = (gBottom - gTop) / 2f
 
         val bandH = (tolerance / 45f) * gHalf
         paint.style = Paint.Style.FILL
-        paint.color = 0x1D8CE04B
+        paint.color = 0x206EE755
         c.drawRect(gLeft, gMid - bandH, gRight, gMid + bandH, paint)
 
         for (v in intArrayOf(-40, -20, -10, 0, 10, 20, 40)) {
             val y = gMid - (v / 45f) * gHalf
-            paint.color = if (v == 0) 0x778CE04B else 0x2694A3B8
+            paint.color = if (v == 0) 0x776EE755 else 0x2694A3B8
             paint.strokeWidth = if (v == 0) 1.2f else 0.8f
             c.drawLine(gLeft, y, gRight, y, paint)
             if (abs(v) != 20) txt(v.toString(), y + 3f, 8.5f, pale, false, gLeft - 4f, Paint.Align.RIGHT)
-        }
-        for (i in 0..10) {
-            val x = gLeft + i * (gRight - gLeft) / 10f
-            paint.color = 0x1A94A3B8
-            c.drawLine(x, gTop, x, gBottom, paint)
         }
 
         val path = Path()
         var move = true
         val stepX = (gRight - gLeft) / 109f
         for ((idx, pt) in trace.withIndex()) {
-            if (pt == null) {
-                move = true
-                continue
-            }
+            if (pt == null) { move = true; continue }
             val x = gRight - (trace.size - 1 - idx) * stepX
             val py = gMid - (pt.cents.toFloat().coerceIn(-45f, 45f) / 45f) * gHalf
             if (move) path.moveTo(x, py) else path.lineTo(x, py)
             move = false
-            if (pt.label != null && x > gLeft + 10f) {
-                txt(pt.label, gTop + 10f, 9.5f, White, true, x)
-            }
+            if (pt.label != null && x > gLeft + 10f) txt(pt.label, gTop + 10f, 9.5f, White, true, x)
         }
         paint.style = Paint.Style.STROKE
         paint.color = White
         paint.strokeWidth = 2f
         c.drawPath(path, paint)
 
-        // Bottom live waveform strip
         val wTop = gBottom + 6f
         val barW = (gRight - gLeft) / wave.size
         paint.style = Paint.Style.FILL
-        paint.color = Color.rgb(98, 137, 184)
+        paint.color = if (inZone) vividGreen else Color.rgb(98, 137, 184)
         for (i in wave.indices) {
             val amp = max(1.8f, wave[i] * waveH)
             val x = gLeft + i * barW
@@ -364,9 +368,9 @@ class Staff(
     override fun onDraw(c: Canvas) {
         c.scale(width / 342f, width / 342f)
         val custom = score.widths.isNotEmpty()
-        if (custom) c.translate(0f, 14f)
+        if (custom) c.translate(0f, 12f)
         val s = 7f
-        val mid = 50f
+        val mid = 48f
         val left = if (span == 2) 47f else 31f
         val bw = (337f - left) / span
 
@@ -390,7 +394,7 @@ class Staff(
             paint.style = Paint.Style.FILL
             paint.typeface = Typeface.DEFAULT_BOLD
             paint.color = color
-            paint.textSize = 11.5f
+            paint.textSize = 11f
             paint.textAlign = Paint.Align.CENTER
             c.drawText(t, x, y, paint)
         }
@@ -411,11 +415,11 @@ class Staff(
             paint.style = Paint.Style.FILL
             paint.color = 0x2E2563EB
             val x = at(active)
-            c.drawRoundRect(x - 10f, 14f, x + 10f, 84f, 7f, 7f, paint)
+            c.drawRoundRect(x - 10f, 12f, x + 10f, 82f, 7f, 7f, paint)
         }
 
         for (i in -2..2) line(4f, mid + i * s, 337f, mid + i * s, 0.8f)
-        line(4f, 36f, 4f, 64f)
+        line(4f, mid - 2 * s, 4f, mid + 2 * s)
         glyph("\uE050", 6f, mid + s)
         if (span == 2) {
             glyph("\uE262", 28f, mid - 2 * s)
@@ -423,10 +427,10 @@ class Staff(
         }
         for (k in 0 until span) {
             val x = left + k * bw
-            label((score.firstBar - 1 + firstBar + k).toString(), if (k == 0) 10f else x + 4f, 15f, Muted)
-            line(x + bw, 36f, x + bw, 64f)
+            label((score.firstBar - 1 + firstBar + k).toString(), if (k == 0) 10f else x + 4f, 13f, Muted)
+            line(x + bw, mid - 2 * s, x + bw, mid + 2 * s)
         }
-        if (custom && indices.isEmpty()) label("休止 / 延音", 170f, 22f, Muted)
+        if (custom && indices.isEmpty()) label("休止 / 延音", 170f, 20f, Muted)
 
         val beams = mutableMapOf<Int, MutableList<Pair<Float, Float>>>()
         for (i in indices) {
@@ -458,7 +462,7 @@ class Staff(
             val up = steps < 0
             val stem = x + (if (up) 3.7f else -3.7f)
             val beam = !custom && n.length <= 0.5 && (span == 1 || n.bar in 10..11)
-            val end = if (beam) (if (up) 34f else 71f) else if (up) min(mid, y - 24f) else y + 24f
+            val end = if (beam) (if (up) 32f else 69f) else if (up) min(mid, y - 24f) else y + 24f
             if (!custom || n.length < 4) line(stem, y, stem, end, 1f, color)
             if (beam) {
                 beams.getOrPut(n.bar * 4 + n.beat.toInt()) { mutableListOf() }.add(stem to end)
@@ -492,7 +496,7 @@ class Staff(
             }
             if (report != null) {
                 val t = if (cents == null || abs(cents) > 50) "?" else if (cents > 0) "+$cents" else "$cents"
-                label(t, x.coerceIn(11f, 330f), if (i % 2 == 0) 94f else 108f, color)
+                label(t, x.coerceIn(11f, 330f), if (i % 2 == 0) 92f else 106f, color)
             }
         }
         for (group in beams.values) {
@@ -506,8 +510,8 @@ class Staff(
             }
             if (score.id == "B") {
                 val path = Path()
-                path.moveTo(x + 3, 27f)
-                path.quadTo((x + tail) / 2, 8f, tail + 4, 27f)
+                path.moveTo(x + 3, 25f)
+                path.quadTo((x + tail) / 2, 6f, tail + 4, 25f)
                 paint.style = Paint.Style.STROKE
                 paint.color = Green
                 paint.strokeWidth = 1.4f
@@ -517,10 +521,6 @@ class Staff(
     }
 }
 
-/**
- * Clean, modern monthly practice calendar grid (replaces old Android DatePicker dialog).
- * Highlights practiced days in soft emerald with session count dot, today with blue ring, selected day in solid blue.
- */
 class MonthCalendarView(
     context: Context,
     private val onSelect: (LocalDate) -> Unit
@@ -570,20 +570,17 @@ class MonthCalendarView(
         headH = 26f * d
         cellW = w / 7f
         val first = month.atDay(1)
-        startPad = (first.dayOfWeek.value - 1) // Monday = 0
+        startPad = (first.dayOfWeek.value - 1)
         val totalCells = startPad + month.lengthOfMonth()
         val rows = ceil(totalCells / 7.0).toInt().coerceAtLeast(5)
         cellH = (h - headH) / rows
 
-        // Weekday headers
         val weekdays = arrayOf("一", "二", "三", "四", "五", "六", "日")
         paint.style = Paint.Style.FILL
         paint.textSize = 12.5f * d
         paint.typeface = Typeface.DEFAULT_BOLD
         paint.color = Muted
-        for (i in 0..6) {
-            c.drawText(weekdays[i], (i + 0.5f) * cellW, 18f * d, paint)
-        }
+        for (i in 0..6) c.drawText(weekdays[i], (i + 0.5f) * cellW, 18f * d, paint)
 
         val today = LocalDate.now()
         val pad = 3.5f * d

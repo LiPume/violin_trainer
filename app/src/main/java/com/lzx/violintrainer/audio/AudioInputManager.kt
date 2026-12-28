@@ -272,6 +272,73 @@ class Output {
         replay(tone, 0, tone.size, done)
     }
 
+    // Continuous warm cello/viola-like tonic Drone (seamless phase-continuous loop until stop())
+    fun drone(freq: Double, fail: () -> Unit = {}) = play({ ok -> if (!ok) fail() }) { out, active ->
+        val buffer = ShortArray(HOP)
+        var phase = 0.0
+        val step = 2.0 * PI * freq / RATE
+        var env = 0.0
+        while (active()) {
+            for (i in buffer.indices) {
+                env = min(1.0, env + 1.0 / (RATE * 0.25))
+                val w = 0.56 * sin(phase) + 0.24 * sin(2.0 * phase) + 0.12 * sin(3.0 * phase) + 0.06 * sin(4.0 * phase)
+                buffer[i] = (6200.0 * env * w).roundToInt().coerceIn(-32767, 32767).toShort()
+                phase += step
+                if (phase >= 2.0 * PI) phase -= 2.0 * PI
+            }
+            check(out.write(buffer, 0, HOP) == HOP)
+        }
+    }
+
+    // Play-along scale sequence with synchronized beat/note highlight callbacks
+    fun playScaleGuide(
+        score: Score,
+        bpm: Int,
+        ref: Int,
+        countIn: Boolean,
+        onProgress: (noteIdx: Int, countInLeft: Int) -> Unit,
+        done: (Boolean) -> Unit
+    ) = play(done) { out, active ->
+        val pcm = Scales.renderPlayAlongPcm(score, bpm, ref, countIn)
+        val spb = 60.0 / bpm
+        val lead = if (countIn) 4.0 else 0.0
+        var pos = 0
+        var lastIdx = -99
+        var lastCount = -99
+        while (active() && pos < pcm.size) {
+            val n = out.write(pcm, pos, min(HOP, pcm.size - pos))
+            check(n > 0)
+            pos += n
+            val headBeats = out.playbackHeadPosition.toDouble() / RATE / spb
+            if (headBeats < lead) {
+                val left = ceil(lead - headBeats).toInt().coerceIn(1, 4)
+                if (left != lastCount) {
+                    lastCount = left
+                    main.post { if (active()) onProgress(-1, left) }
+                }
+            } else {
+                val b = headBeats - lead
+                val idx = score.notes.indexOfLast { it.start <= b + 0.05 }
+                if (idx != lastIdx) {
+                    lastIdx = idx
+                    main.post { if (active()) onProgress(idx, 0) }
+                }
+            }
+        }
+        while (active() && out.playbackHeadPosition < pos) {
+            val headBeats = out.playbackHeadPosition.toDouble() / RATE / spb
+            if (headBeats >= lead) {
+                val b = headBeats - lead
+                val idx = score.notes.indexOfLast { it.start <= b + 0.05 }
+                if (idx != lastIdx) {
+                    lastIdx = idx
+                    main.post { if (active()) onProgress(idx, 0) }
+                }
+            }
+            Thread.sleep(15)
+        }
+    }
+
     // Round absolute beat boundaries to samples so fractional intervals never accumulate drift.
     fun click(bpm: Int, beats: Int, onBeat: (Int) -> Unit, fail: () -> Unit) =
         play({ ok -> if (!ok) fail() }) { out, active ->

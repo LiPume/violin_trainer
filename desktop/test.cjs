@@ -5,6 +5,7 @@ const { Score } = require("./score.js");
 const { scanScore } = require("./scan.js");
 const { PitchDetector } = require("./vendor/pitchy.js");
 const { Practice } = require("./analysis.js");
+const { Scales } = require("./scales.js");
 
 test("empty images do not acquire a staff", () => {
   assert.deepEqual(scanScore(new Uint8Array(640 * 460 * 4).fill(255), 640, 460), []);
@@ -180,4 +181,45 @@ test("rate, isolate disastrous passage, and score partial early-stop take", () =
   );
   assert.equal(r.worstMeta.avgAbsCents, 24);
   assert.equal(Practice.align(notes, []).score, null);
+});
+
+test("Scales generator builds valid 12 major, 7 minor (natural/melodic), and arpeggios across 1-2 octaves", () => {
+  for (const octaves of [1, 2]) {
+    for (const k of Scales.MAJOR_KEYS) {
+      const maj = Scales.buildScale({ keyId: k.id, type: "major", octaves });
+      const plan = Practice.plan(maj.page, maj.page.rows);
+      assert.equal(plan.length, octaves === 1 ? 15 : 29, `${k.id} major ${octaves} oct`);
+      assert.equal(plan[0].key, maj.tonicMidi);
+      assert.equal(plan[octaves * 7].key, maj.tonicMidi + octaves * 12);
+      assert.equal(plan.at(-1).key, maj.tonicMidi);
+      for (const r of maj.page.rows) {
+        assert.ok(Score.measures(maj.page, r).every((m) => m.ok), `${k.id} major bars ok`);
+      }
+
+      const arp = Scales.buildScale({ keyId: k.id, type: "arpeggio", octaves });
+      const arpPlan = Practice.plan(arp.page, arp.page.rows);
+      assert.equal(arpPlan.length, octaves === 1 ? 7 : 13);
+      assert.equal(arpPlan[1].key - arpPlan[0].key, 4);
+      assert.equal(arpPlan[2].key - arpPlan[0].key, 7);
+    }
+    for (const k of Scales.MINOR_KEYS) {
+      const mel = Scales.buildScale({ keyId: k.id, type: "minor_melodic", octaves });
+      const melPlan = Practice.plan(mel.page, mel.page.rows);
+      assert.equal(melPlan.length, octaves === 1 ? 15 : 29);
+      // Melodic minor raised 6th & 7th ascending, lowered descending
+      assert.equal(melPlan[5].key - melPlan[0].key, 9, `${k.id} mel up 6th`);
+      assert.equal(melPlan[6].key - melPlan[0].key, 11, `${k.id} mel up 7th`);
+      const peakIdx = octaves * 7;
+      assert.equal(melPlan[peakIdx + 1].key - melPlan[peakIdx].key, -2, `${k.id} mel down b7`);
+      assert.equal(melPlan[peakIdx + 2].key - melPlan[peakIdx].key, -4, `${k.id} mel down b6`);
+      for (const r of mel.page.rows) {
+        assert.ok(Score.measures(mel.page, r).every((m) => m.ok), `${k.id} melodic bars ok`);
+      }
+
+      const minArp = Scales.buildScale({ keyId: k.id, type: "arpeggio", octaves });
+      const minArpPlan = Practice.plan(minArp.page, minArp.page.rows);
+      assert.equal(minArpPlan[1].key - minArpPlan[0].key, 3, `${k.id} minor arpeggio b3`);
+      assert.equal(minArpPlan[2].key - minArpPlan[0].key, 7, `${k.id} minor arpeggio 5th`);
+    }
+  }
 });

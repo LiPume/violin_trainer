@@ -1,3 +1,6 @@
+/* Violin Trainer 2.1 — Publication-Grade Compact Engraving, Unified Practice/Edit Stage,
+ * Pitch-Driven Score Following, Pause/Resume/Discard Recording, Disastrous Passage Replay & Calendar.
+ */
 "use strict";
 
 function takeStore(id, value) {
@@ -23,50 +26,9 @@ function takeStore(id, value) {
 }
 
 function removeAudio(p) {
-  return takeStore(p.id, null).catch(() => toast("本地录音清除失败"));
+  return takeStore(p.id, null).catch(() => {});
 }
 window.removeAudio = removeAudio;
-
-$("scale").onclick = () => {
-  const existing = pages.find((p) => p.id === "scale-d");
-  if (existing) {
-    openPage(existing);
-    switchView("practice");
-    return;
-  }
-  const p = {
-    id: "scale-d",
-    name: "音阶",
-    piece: "D 大调音阶",
-    digital: true,
-    w: 800,
-    h: 200,
-    key: 2,
-    meter: "4/4",
-    firstBar: 1,
-    rows: [
-      {
-        key: 2,
-        meter: "4/4",
-        fit: [[100, 10]],
-        l: 0,
-        r: 800,
-        g: 10,
-        y: 100,
-        done: true,
-        notes: [-1, 0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1, 0, -1].map((step, i) => ({
-          step,
-          len: i === 14 ? 24 : 12,
-          cut: i > 0 && i % 4 === 0,
-        })),
-      },
-    ],
-  };
-  pages.push(p);
-  save(p);
-  openPage(p);
-  switchView("practice");
-};
 
 (() => {
   const player = $("player");
@@ -95,7 +57,6 @@ $("scale").onclick = () => {
     }
   }
 
-  // ---- Practice Studio State ----
   let ctx = null;
   let stream = null;
   let rec = null;
@@ -106,6 +67,7 @@ $("scale").onclick = () => {
   let loop = null;
   let targets = [];
   let glyphs = [];
+  let editGlyphMap = []; // { pg, rowIdx, noteIdx, el, lineEl }
   let barSources = [];
   let fromBar = 1;
   let focusRows = null;
@@ -117,6 +79,7 @@ $("scale").onclick = () => {
   let recDiscarded = false;
   let clickOn = false;
   let antiNoise = localStorage.getItem("xy.practiceAnti") === "1";
+  let sheetZoom = Number(localStorage.getItem("xy.sheetZoom") || 100);
   let recChunks = [];
   let activeElapsedSec = 0;
   let resumeAnchor = 0;
@@ -142,22 +105,40 @@ $("scale").onclick = () => {
     const g = c.createGain();
     g.gain.setValueAtTime(0.001, now);
     g.gain.linearRampToValueAtTime(0.18, now + 0.025);
-    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.55);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.52);
     g.connect(c.destination);
-    [
-      [1, 0.72],
-      [2, 0.2],
-      [3, 0.08],
-    ].forEach(([h, w]) => {
+    [[1, 0.7], [2, 0.22], [3, 0.08]].forEach(([h, w]) => {
       const o = c.createOscillator();
       const hg = c.createGain();
       o.frequency.value = freq * h;
       hg.gain.value = w;
       o.connect(hg).connect(g);
       o.start(now);
-      o.stop(now + 0.58);
+      o.stop(now + 0.55);
     });
   }
+
+  // Sheet zoom (compact publication engraving!)
+  function applyZoom() {
+    $("sheetZoomVal").textContent = sheetZoom + "%";
+    const paper = $("scorePaper");
+    if (paper) {
+      // Scale staff width inversely so higher zoom makes notation bigger and lower zoom fits more bars cleanly
+      paper.style.setProperty("--sheet-zoom", String(sheetZoom / 100));
+    }
+    renderPractice(false);
+  }
+  $("sheetZoomVal").textContent = sheetZoom + "%";
+  $("sheetZoomIn").onclick = () => {
+    sheetZoom = Math.min(125, sheetZoom + 10);
+    localStorage.setItem("xy.sheetZoom", String(sheetZoom));
+    applyZoom();
+  };
+  $("sheetZoomOut").onclick = () => {
+    sheetZoom = Math.max(75, sheetZoom - 10);
+    localStorage.setItem("xy.sheetZoom", String(sheetZoom));
+    applyZoom();
+  };
 
   function syncPracticeSwitches() {
     $("tick").textContent = clickOn ? "节拍：开" : "节拍：关";
@@ -201,13 +182,11 @@ $("scale").onclick = () => {
       else stopClicks();
     }
   };
-
   $("practiceAntiNoise").onclick = () => {
     antiNoise = !antiNoise;
     localStorage.setItem("xy.practiceAnti", antiNoise ? "1" : "0");
     syncPracticeSwitches();
   };
-
   $("tempo").onchange = () => {
     if (clicker && !isPaused) startClicks();
   };
@@ -253,9 +232,23 @@ $("scale").onclick = () => {
     }
     if (firstEl) {
       const rect = firstEl.getBoundingClientRect();
-      const vh = window.innerHeight;
-      if (rect.top < 150 || rect.bottom > vh - 100) {
+      if (rect.top < 150 || rect.bottom > window.innerHeight - 90) {
         firstEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+  }
+
+  function highlightEditSelection() {
+    const et = window.getEditTarget?.();
+    if (!et) return;
+    document.querySelectorAll("#practiceScore .chosen").forEach((el) => el.classList.remove("chosen"));
+    document.querySelectorAll("#practiceScore .editing-row").forEach((el) => el.classList.remove("editing-row"));
+    for (const item of editGlyphMap) {
+      if (item.pg === et.pageRef && item.rowIdx === et.rowIdx) {
+        item.lineEl.classList.add("editing-row");
+        if (item.noteIdx === et.noteIdx) {
+          item.el.classList.add("chosen");
+        }
       }
     }
   }
@@ -301,10 +294,10 @@ $("scale").onclick = () => {
   function allRows() {
     const list = [];
     for (const pg of piecePages()) {
-      for (const r of pg.rows) {
+      pg.rows.forEach((r, rowIdx) => {
         const ms = Score.measures(pg, r);
-        list.push({ pg, r, ms });
-      }
+        list.push({ pg, r, rowIdx, ms });
+      });
     }
     let bar = piecePages()[0]?.firstBar || 1;
     for (const entry of list) {
@@ -342,12 +335,14 @@ $("scale").onclick = () => {
     $("shortcuts").replaceChildren();
     for (const [a, b] of piecePages()[0]?.ranges || []) {
       if (a < lo || b > hi) continue;
-      const item = button(a + "–" + b + " 小节", () => {
-        $("range").close();
-        choose(a, b, "选段");
-      });
+      const item = document.createElement("button");
       item.type = "button";
       item.className = "btn sm";
+      item.textContent = a + "–" + b + " 小节";
+      item.onclick = () => {
+        $("range").close();
+        choose(a, b, "选段");
+      };
       $("shortcuts").append(item);
     }
     $("range").showModal();
@@ -375,11 +370,39 @@ $("scale").onclick = () => {
   }
   $("toggleOriginal").onclick = () => showOriginal($("originalScore").hidden);
 
+  function renderPageTabs() {
+    const group = piecePages();
+    const wrap = $("pageTabsPractice");
+    wrap.replaceChildren();
+    if (group.length <= 1 || $("scope").value !== "page") {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    group.forEach((pg, idx) => {
+      const b = document.createElement("button");
+      b.textContent = "P" + (idx + 1);
+      b.classList.toggle("active", pg === page);
+      b.onclick = () => {
+        page = pg;
+        renderPractice();
+      };
+      wrap.append(b);
+    });
+  }
+
+  /**
+   * Publication-grade compact engraving:
+   * - Clean ivory paper sheet, zero chunky "第 1-4 小节" divider bars or wasted vertical padding
+   * - Crisp italic measure number tucked discreetly above the clef at the start of each staff line
+   * - In Edit Mode, every note across the entire visible score is directly clickable & editable in place!
+   */
   function renderPractice(checkSaved = true) {
     if (!page) return;
     clearPlayer();
     clearFollowHighlight();
     glyphs = [];
+    editGlyphMap = [];
     targets = [];
     barSources = [];
     $("recentTake").hidden = true;
@@ -387,60 +410,87 @@ $("scale").onclick = () => {
     $("practiceScore").replaceChildren();
     $("originalScore").replaceChildren();
     showOriginal(false);
+    renderPageTabs();
 
+    const mode = window.getSheetMode?.() || "practice";
     const list = allRows();
     if (!list.length) return;
-    const scopeVal = $("scope").value;
+    const scopeVal = mode === "edit" && focusRows ? "all" : $("scope").value;
     const selected = list.filter((o) =>
-      focusRows
+      mode === "practice" && focusRows
         ? o.start <= focusRows.end && o.end >= focusRows.start
-        : scopeVal === "all" || (o.pg === page && (scopeVal === "page" || o.r === row()))
+        : scopeVal === "all" || o.pg === page
     );
     if (!selected.length) return;
 
-    fromBar = focusRows?.start ?? selected[0].start;
-    const rows = [];
+    fromBar = mode === "practice" && focusRows ? focusRows.start : selected[0].start;
+    const rowsForPlan = [];
     const origArea = $("originalScore");
+    // Staff width calibrated so 100% zoom feels like crisp printed sheet music (~1060px staffwidth -> compact height!)
+    const staffWidth = Math.round(1080 * (100 / sheetZoom));
 
-    for (const { pg, r, ms, start, end } of selected) {
-      const lo = Math.max(start, fromBar);
-      const hi = Math.min(end, focusRows?.end ?? end);
-      const sliced = ms.slice(lo - start, hi - start + 1);
+    for (const { pg, r, rowIdx, ms, start, end } of selected) {
+      const lo = mode === "practice" ? Math.max(start, fromBar) : start;
+      const hi = mode === "practice" ? Math.min(end, focusRows?.end ?? end) : end;
+      const isSliced = lo !== start || hi !== end;
+      const sliced = isSliced ? ms.slice(lo - start, hi - start + 1) : ms;
       const key = sliced[0].key;
       const meter = sliced[0].num + "/" + sliced[0].den;
-      const nr = {
-        key,
-        meter,
-        notes: sliced.flatMap((m, j) => m.items.map(({ n }, i) => ({ ...n, cut: j > 0 && i === 0 }))),
-      };
-      rows.push(nr);
+      const nr = isSliced
+        ? { key, meter, notes: sliced.flatMap((m, j) => m.items.map(({ n }, i) => ({ ...n, cut: j > 0 && i === 0 }))) }
+        : r;
+
+      rowsForPlan.push(nr);
       barSources.push(...sliced);
 
-      const wrap = document.createElement("section");
-      const music = document.createElement("div");
-      const label = document.createElement("strong");
-      label.textContent = "第 " + lo + (hi === lo ? "" : "–" + hi) + " 小节";
-      wrap.append(label, music);
-      $("practiceScore").append(wrap);
-      engrave(music, nr, null, pg);
-      music.style.minWidth = "0";
-      glyphs.push(...music.querySelectorAll("g.abcjs-note,g.abcjs-rest"));
+      const line = document.createElement("div");
+      line.className = "staff-line";
+      const numTag = document.createElement("span");
+      numTag.className = "staff-bar-num";
+      numTag.textContent = String(lo);
+      const svgWrap = document.createElement("div");
+      svgWrap.className = "staff-svg-wrap";
+      line.append(numTag, svgWrap);
+      $("practiceScore").append(line);
+
+      ABCJS.renderAbc(svgWrap, Score.abc(pg, nr), {
+        responsive: "resize",
+        add_classes: true,
+        stretchlast: true,
+        paddingtop: 3,
+        paddingbottom: 1,
+        paddingleft: 6,
+        paddingright: 6,
+        staffwidth: Math.max(760, Math.min(1380, staffWidth)),
+        foregroundColor: "#13253f",
+        selectTypes: false,
+      });
+
+      const lineGlyphs = Array.from(svgWrap.querySelectorAll("g.abcjs-note,g.abcjs-rest"));
+      glyphs.push(...lineGlyphs);
+
+      if (mode === "edit") {
+        lineGlyphs.forEach((el, nIdx) => {
+          editGlyphMap.push({ pg, rowIdx, noteIdx: nIdx, el, lineEl: line });
+          el.onclick = () => window.selectEditNote?.(pg, rowIdx, nIdx, true);
+        });
+      }
 
       if (!pg.digital && pg.src) {
         const sec = document.createElement("section");
         const box = document.createElement("div");
         const img = new Image();
         const tag = document.createElement("strong");
-        const b = sourceBox(pg, r);
-        tag.textContent = "原谱 第 " + start + "–" + end + " 小节";
+        const b = window.sourceBox(pg, r);
+        tag.textContent = `原谱 第 ${start}–${end} 小节`;
         Object.assign(box.style, {
           aspectRatio: b.w + "/" + b.h,
           overflow: "hidden",
           position: "relative",
-          maxWidth: "1200px",
+          maxWidth: "1160px",
           margin: "auto",
           background: "#fff",
-          borderRadius: "10px",
+          borderRadius: "8px",
         });
         Object.assign(img.style, {
           position: "absolute",
@@ -457,28 +507,40 @@ $("scale").onclick = () => {
     }
 
     $("toggleOriginal").hidden = origArea.children.length === 0;
-    targets = Practice.plan({ ...page, firstBar: fromBar }, rows);
+    targets = Practice.plan({ ...page, firstBar: fromBar }, rowsForPlan);
 
-    // Pre-practice note click -> play warm reference violin tone!
-    for (const n of targets) {
-      for (const s of n.slots) {
-        const g = glyphs[s];
-        if (!g) continue;
-        g.onclick = () => {
-          playNotePreview(n.key);
-          feedback.textContent = `示范音：第 ${n.bar} 小节 · ${n.label} (${n.solfege}) · ${Practice.midiToHz(n.key, a4()).toFixed(1)} Hz`;
-        };
+    if (mode === "practice") {
+      for (const n of targets) {
+        for (const s of n.slots) {
+          const g = glyphs[s];
+          if (!g) continue;
+          g.onclick = () => {
+            playNotePreview(n.key);
+            feedback.textContent = `示范音：第 ${n.bar} 小节 · ${n.label} (${n.solfege}) · ${Practice.midiToHz(n.key, a4()).toFixed(1)} Hz`;
+          };
+        }
       }
+    } else {
+      highlightEditSelection();
     }
 
     const toBar = fromBar + barSources.length - 1;
+    const keyStr = Score.KEYS[(page.key ?? 0) + 7] || "C";
     $("practicePieceTitle").textContent = page.piece;
-    $("practiceSubMeta").textContent = `第 ${fromBar}–${toBar} 小节 · ${targets.length} 个音符 · 点击音符可听标准示范音`;
-    feedback.textContent = "准备就绪：点「开始录音练琴」即可实时音高跟谱（无需节拍器也能自动跟随），支持随时暂停、放弃重录或中途完成复盘。";
+    $("sheetKeyMeter").textContent = `${keyStr} 调 · ${page.meter || "4/4"}`;
+    $("practiceSubMeta").textContent = `第 ${fromBar}–${toBar} 小节 · ${targets.length} 音`;
+    $("paperTitle").textContent = page.piece;
+    $("paperMeta").textContent = mode === "edit"
+      ? "编辑模式：点击任意音符修改 · 快捷键 A–G 改音名 · 1–6 改时值 · 句点附点 · ⌘Z 撤销"
+      : `第 ${fromBar}–${toBar} 小节 · 点击音符可听标准示范音`;
+
+    feedback.textContent = mode === "edit"
+      ? "原地编辑已开启：所有改动实时保存并自动同步至练琴视图。"
+      : "点「开始录音练琴」即可实时音高跟谱，支持随时暂停、放弃重录或中途完成复盘。";
 
     const tok = session;
     const version = signature();
-    if (checkSaved && $("scope").value !== "focus") {
+    if (checkSaved && mode === "practice" && $("scope").value !== "focus") {
       takeStore(page.id)
         .then((last) => {
           if (last && last.signature === version && tok === session && !isRec && !url) {
@@ -506,12 +568,7 @@ $("scale").onclick = () => {
   $("discard").onclick = async () => {
     const tok = ++session;
     if ($("scope").value !== "focus") {
-      try {
-        await takeStore(page.id, null);
-      } catch {
-        feedback.textContent = "本地录音清除失败";
-        return;
-      }
+      try { await takeStore(page.id, null); } catch { return; }
     }
     if (tok === session) {
       renderPractice(false);
@@ -559,7 +616,7 @@ $("scale").onclick = () => {
     $("kpiIntonationSub").textContent = score == null ? "有效匹配不足，建议重录或开抗干扰" : "±10 音分内合格比例";
     $("kpiRhythm").textContent = rhythm == null ? "—" : rhythm + "%";
     $("kpiMatched").textContent = `${good.length} / ${evaluatedCount}`;
-    $("kpiMatchedSub").textContent = partial ? `已中途复盘前 ${evaluatedCount} 音（共 ${targets.length} 音）` : "点击下方音符可单音回听";
+    $("kpiMatchedSub").textContent = partial ? `中途复盘前 ${evaluatedCount} 音（共 ${targets.length} 音）` : "点击音符可单音回听";
 
     const summary =
       (score == null ? "匹配不足" : `音准 ${score} 分`) +
@@ -677,7 +734,6 @@ $("scale").onclick = () => {
     else toast("请选择 80 MB 以内的音频文件");
   };
 
-  // Start Recording with Live Score Following + Pause/Resume/Discard/Finish!
   $("mic").onclick = async () => {
     if (isRec || !page || !targets.length) return;
     const tok = ++session;
@@ -708,9 +764,7 @@ $("scale").onclick = () => {
       const buf2048 = new Float32Array(2048);
 
       rec = new MediaRecorder(stream);
-      rec.ondataavailable = (e) => {
-        if (e.data.size) recChunks.push(e.data);
-      };
+      rec.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
       rec.onstop = () => {
         const blob = new Blob(recChunks, { type: recChunks[0]?.type || "audio/webm" });
         stream?.getTracks().forEach((t) => t.stop());
@@ -718,11 +772,8 @@ $("scale").onclick = () => {
         analyser = null;
         stopLiveFollowLoop();
         setRecControls(false, false);
-        if (!recDiscarded && recChunks.length) {
-          analyse(blob, tok);
-        } else {
-          feedback.textContent = "已放弃本次录音，随时可重新开始。";
-        }
+        if (!recDiscarded && recChunks.length) analyse(blob, tok);
+        else feedback.textContent = "已放弃本次录音，随时可重新开始。";
       };
 
       rec.start(200);
@@ -738,31 +789,20 @@ $("scale").onclick = () => {
           const elapsed = activeElapsedSec + (performance.now() - resumeAnchor) / 1000;
           const mm = String(Math.floor(elapsed / 60)).padStart(2, "0");
           const ss = String(Math.floor(elapsed % 60)).padStart(2, "0");
-
           if (clickOn) {
             const beat = (elapsed * bpm()) / 60 - 4;
-            $("liveStatusText").textContent =
-              beat < 0 ? `预备拍 ${Math.ceil(-beat)}` : `录音中 ${mm}:${ss}`;
+            $("liveStatusText").textContent = beat < 0 ? `预备拍 ${Math.ceil(-beat)}` : `录音中 ${mm}:${ss}`;
           } else {
             $("liveStatusText").textContent = `录音中 ${mm}:${ss}`;
           }
 
           analyser.getFloatTimeDomainData(buf4096);
-          let freq = 0;
-          let rms = 0;
-          let noisy = false;
-
+          let freq = 0, rms = 0, noisy = false;
           if (antiNoise) {
             const res = livePitchEngine.analyze(buf4096, {
-              sr: c.sampleRate,
-              a4: a4(),
-              mode: -1,
-              trackLock: true,
-              isFullWindow: true,
+              sr: c.sampleRate, a4: a4(), mode: -1, trackLock: true, isFullWindow: true,
             });
-            freq = res.freq;
-            rms = res.rms;
-            noisy = res.noisy;
+            freq = res.freq; rms = res.rms; noisy = res.noisy;
           } else {
             liveHpf.reset();
             const filt = liveHpf.processBlock(buf4096.subarray(2048), buf2048);
@@ -779,7 +819,7 @@ $("scale").onclick = () => {
           $("liveNoisyPill").hidden = !noisy;
           const info = freq > 0 ? Practice.describePitch(freq, a4(), -1) : null;
           $("livePitchChip").textContent = info
-            ? `${info.name} · ${info.solfege} (${info.cents >= 0 ? "+" : ""}${info.cents}¢)`
+            ? `${info.name} (${info.cents >= 0 ? "+" : ""}${info.cents}¢)`
             : "—";
 
           const curIdx = follower.update({ midi: info?.midi ?? null, rms, elapsedSec: elapsed });
@@ -788,11 +828,7 @@ $("scale").onclick = () => {
             const curN = targets[curIdx];
             $("liveFollowHint").textContent = `跟谱：第 ${curN.bar} 小节 · ${curN.label} (${curIdx + 1}/${targets.length})`;
           }
-
-          if (elapsed >= 300) {
-            $("finishRec").click();
-            return;
-          }
+          if (elapsed >= 300) { $("finishRec").click(); return; }
         }
         followRaf = requestAnimationFrame(followLoop);
       };
@@ -812,7 +848,7 @@ $("scale").onclick = () => {
       if (rec.state === "recording") rec.pause();
       stopClicks();
       setRecControls(true, true);
-      $("liveStatusText").textContent = `已暂停 (${Math.floor(activeElapsedSec)} 秒) · 可随时继续或完成`;
+      $("liveStatusText").textContent = `已暂停 (${Math.floor(activeElapsedSec)} 秒)`;
     } else {
       resumeAnchor = performance.now();
       if (rec.state === "paused") rec.resume();
@@ -836,7 +872,7 @@ $("scale").onclick = () => {
     if (rec.state !== "inactive") rec.stop();
   };
 
-  // ---- Modern Monthly Practice Calendar ----
+  // ==================== Modern Monthly Calendar ====================
   const nowDate = new Date();
   let calYear = nowDate.getFullYear();
   let calMonth = nowDate.getMonth();
@@ -848,9 +884,7 @@ $("scale").onclick = () => {
       if (!/^practice-\d{4}-\d\d-\d\d$/.test(k)) continue;
       const day = k.slice(9);
       const data = logDay(day);
-      if ((data.sessions && data.sessions.length) || (data.stats && data.stats.length) || data.note) {
-        map.set(day, data);
-      }
+      if ((data.sessions && data.sessions.length) || (data.stats && data.stats.length) || data.note) map.set(day, data);
     }
     return map;
   }
@@ -859,13 +893,7 @@ $("scale").onclick = () => {
     const prefix = `${calYear}-${String(calMonth + 1).padStart(2, "0")}-`;
     $("calMonthTitle").textContent = `${calYear} 年 ${calMonth + 1} 月`;
     const allDays = allPracticeDays();
-
-    // Compute monthly stats
-    let monthDays = 0;
-    let monthSec = 0;
-    let scoreSum = 0;
-    let scoreCnt = 0;
-    let totalSessions = 0;
+    let monthDays = 0, monthSec = 0, scoreSum = 0, scoreCnt = 0, totalSessions = 0;
 
     for (const [day, d] of allDays.entries()) {
       const sCount = Math.max(d.sessions?.length || 0, d.stats?.length || 0);
@@ -874,31 +902,24 @@ $("scale").onclick = () => {
       if (sCount > 0) monthDays++;
       for (const st of d.stats || []) {
         monthSec += st.durationSec || 0;
-        if (st.score != null) {
-          scoreSum += st.score;
-          scoreCnt++;
-        }
+        if (st.score != null) { scoreSum += st.score; scoreCnt++; }
       }
     }
-
     $("calDays").textContent = monthDays + " 天";
     $("calMinutes").textContent = Math.max(0, Math.round(monthSec / 60)) + " 分钟";
     $("calAvgScore").textContent = scoreCnt ? Math.round(scoreSum / scoreCnt) + " 分" : "—";
     $("calTotalSessions").textContent = totalSessions + " 次";
 
-    // Build month grid (Monday first)
     const first = new Date(calYear, calMonth, 1);
     const startPad = (first.getDay() + 6) % 7;
     const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
     const grid = $("calGrid");
     grid.replaceChildren();
-
     for (let i = 0; i < startPad; i++) {
       const blank = document.createElement("div");
       blank.className = "cal-cell blank";
       grid.append(blank);
     }
-
     const today = todayStr();
     for (let d = 1; d <= daysInMonth; d++) {
       const key = `${calYear}-${String(calMonth + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
@@ -918,13 +939,9 @@ $("scale").onclick = () => {
       badge.className = "cal-day-badge";
       badge.textContent = count > 0 ? `${count} 次` : recDay?.note ? "有笔记" : "";
       cell.append(num, badge);
-      cell.onclick = () => {
-        selectedDay = key;
-        renderCalendar();
-      };
+      cell.onclick = () => { selectedDay = key; renderCalendar(); };
       grid.append(cell);
     }
-
     renderDayDetail(selectedDay);
   }
 
@@ -958,91 +975,59 @@ $("scale").onclick = () => {
     $("memoSavedHint").textContent = "";
   }
 
-  $("calPrevMonth").onclick = () => {
-    calMonth--;
-    if (calMonth < 0) {
-      calMonth = 11;
-      calYear--;
-    }
-    renderCalendar();
-  };
-  $("calNextMonth").onclick = () => {
-    calMonth++;
-    if (calMonth > 11) {
-      calMonth = 0;
-      calYear++;
-    }
-    renderCalendar();
-  };
+  $("calPrevMonth").onclick = () => { if (--calMonth < 0) { calMonth = 11; calYear--; } renderCalendar(); };
+  $("calNextMonth").onclick = () => { if (++calMonth > 11) { calMonth = 0; calYear++; } renderCalendar(); };
   $("calTodayBtn").onclick = () => {
     const n = new Date();
-    calYear = n.getFullYear();
-    calMonth = n.getMonth();
-    selectedDay = todayStr();
+    calYear = n.getFullYear(); calMonth = n.getMonth(); selectedDay = todayStr();
     renderCalendar();
   };
-
   $("saveDay").onclick = () => {
     const d = logDay(selectedDay);
     d.note = $("memo").value;
-    if (saveDay(selectedDay, d)) {
-      $("memoSavedHint").textContent = "已保存 ✓";
-      renderCalendar();
-    }
+    if (saveDay(selectedDay, d)) { $("memoSavedHint").textContent = "已保存 ✓"; renderCalendar(); }
   };
-
   $("clearDay").onclick = () => {
     if (!confirm(`确定清空 ${selectedDay} 的练习记录和笔记？`)) return;
-    if (saveDay(selectedDay, { sessions: [], stats: [], note: "" })) {
-      renderCalendar();
-      toast("已清空当天记录");
-    }
+    if (saveDay(selectedDay, { sessions: [], stats: [], note: "" })) { renderCalendar(); toast("已清空当天记录"); }
   };
-
   $("exportStats").onclick = () => {
     try {
       const sessions = [];
-      for (const k of Object.keys(localStorage)
-        .filter((k) => /^practice-\d{4}-\d\d-\d\d$/.test(k))
-        .sort()) {
+      for (const k of Object.keys(localStorage).filter((k) => /^practice-\d{4}-\d\d-\d\d$/.test(k)).sort()) {
         sessions.push(...(logDay(k.slice(9)).stats || []));
       }
-      if (!sessions.length) {
-        toast("暂无可导出的练习数据，请先完成一次录音复盘");
-        return;
-      }
+      if (!sessions.length) { toast("暂无可导出的练习数据"); return; }
       const payload = JSON.stringify({ format: "xianyin.practice.2", sessions }, null, 2);
       const native = window.webkit?.messageHandlers?.saveScore;
       const name = "Xianyin-" + todayStr() + ".json";
-      if (native) {
-        native.postMessage({ name, stats: payload });
-        return;
-      }
+      if (native) { native.postMessage({ name, stats: payload }); return; }
       const a = document.createElement("a");
       a.download = name;
       a.href = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    } catch {
-      toast("未能导出练习统计数据");
-    }
+    } catch { toast("导出失败"); }
   };
 
   window.addEventListener("pagehide", () => {
     stopActiveAudio();
     window.tunerApp?.stopTuner?.();
     window.tunerApp?.stopMetronome?.();
+    window.scaleApp?.stopAll?.();
   });
 
   window.PracticeStudio = {
     isRecording: () => isRec,
     stopActiveAudio,
+    playNotePreview,
+    highlightEditSelection,
     refresh: () => renderPractice(),
     onPageChanged: () => {
       session++;
       focusRows = null;
       $("scope").lastElementChild.hidden = true;
-      $("scope").value = "page";
+      $("scope").value = "all";
       renderPractice();
     },
     renderCalendar,

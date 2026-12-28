@@ -33,11 +33,11 @@
 }
 
 - (void)exportMusic:(id)sender {
-    [self.web evaluateJavaScript:@"if(!document.getElementById('export').hidden)document.getElementById('export').click()" completionHandler:nil];
+    [self.web evaluateJavaScript:@"if(document.getElementById('view-sheet').classList.contains('active'))document.getElementById('export').click()" completionHandler:nil];
 }
 
 - (void)undoEdit:(id)sender {
-    [self.web evaluateJavaScript:@"document.getElementById('undo').click()" completionHandler:nil];
+    [self.web evaluateJavaScript:@"document.getElementById('edUndo')?.click()" completionHandler:nil];
 }
 
 - (void)showTuner:(id)sender {

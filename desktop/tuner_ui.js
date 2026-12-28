@@ -1,7 +1,7 @@
-/* High-precision Pro Tuner Dial + Real-time Pitch Trace + Waveform + Metronome & Tuning Forks.
- * Visual architecture inspired by the user's reference pro violin tuner (charcoal precision dial,
- * bold red needle, large cent box, huge centered note + solfege Do-Re-Mi-Fa-Sol-La-Si,
- * live scrolling pitch curve with +/-10c safe band, waveform bars, and NOISY indicator).
+/* Violin Trainer 2.1 Pro Tuner Controller:
+ * - Auto-starts listening upon entering Tuner tab (no redundant Start/Stop button; click dial to pause/resume)
+ * - Display mode toggle: Note Name (A4) OR Solfege (La) — single massive centered hero text!
+ * - In-tune visual pop: entire center band glows emerald green and the giant note turns vivid green!
  */
 (function (scope) {
   "use strict";
@@ -14,7 +14,8 @@
       this.ctx2d = this.canvas ? this.canvas.getContext("2d") : null;
       this.a4 = Number(localStorage.getItem("xy.a4") || 442);
       this.tolerance = Number(localStorage.getItem("xy.tol") || 10);
-      this.mode = Number(localStorage.getItem("xy.mode") || 0);
+      this.mode = Number(localStorage.getItem("xy.mode") ?? -1); // default full chromatic!
+      this.displayMode = localStorage.getItem("xy.dispMode") || "letter"; // "letter" | "solfege"
       this.antiInterference = localStorage.getItem("xy.anti") === "1";
       this.bpm = Number(localStorage.getItem("xy.bpm") || 96);
       this.beats = Number(localStorage.getItem("xy.beats") || 4);
@@ -32,14 +33,15 @@
       this.quietFrames = 0;
 
       this.live = false;
+      this.userPaused = false;
       this.metroOn = false;
       this.beatIndex = 0;
       this.forkOsc = null;
       this.taps = [];
 
-      this.currentReading = null; // { freq, midi, key, cents, name, letter, octave, solfege, num, targetHz }
+      this.currentReading = null;
       this.isNoisy = false;
-      this.trace = []; // last 140 points: { cents, label } | null
+      this.trace = [];
       this.wave = new Array(72).fill(0);
       this.lastTraceKey = -1;
       this.frameCounter = 0;
@@ -79,11 +81,31 @@
         globalA4.onchange = () => this.setA4(Number(globalA4.value));
       }
 
-      $("dialTolBtn")?.addEventListener("click", () => {
+      $("dialTolBtn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
         this.tolerance = this.tolerance === 10 ? 5 : 10;
         localStorage.setItem("xy.tol", String(this.tolerance));
         this.syncUI();
         this.drawDial();
+      });
+
+      $("dialShell")?.addEventListener("click", () => {
+        if (this.live) {
+          this.userPaused = true;
+          this.stopTuner();
+        } else {
+          this.userPaused = false;
+          this.startTuner();
+        }
+      });
+
+      document.querySelectorAll(".dm-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.displayMode = btn.dataset.disp;
+          localStorage.setItem("xy.dispMode", this.displayMode);
+          this.syncUI();
+          this.drawDial();
+        });
       });
 
       $("tunerAntiBtn")?.addEventListener("click", () => {
@@ -103,29 +125,13 @@
         this.drawDial();
       });
 
-      $("tunerPowerBtn")?.addEventListener("click", () => {
-        if (this.live) this.stopTuner();
-        else this.startTuner();
-      });
-
       $("tunerForkBtn")?.addEventListener("click", () => {
         const key = this.mode > 0 ? this.mode : 69;
         this.playReferenceTone(key);
       });
 
-      $("forkGrid")?.addEventListener("click", (e) => {
-        const tile = e.target.closest("button[data-midi]");
-        if (!tile) return;
-        this.playReferenceTone(Number(tile.dataset.midi));
-      });
-
-      $("tunerBpmBadge")?.addEventListener("click", () => {
-        $("bpmSlider")?.focus();
-      });
-
       $("tunerMetroToggle")?.addEventListener("click", () => this.toggleMetronome());
       $("metroMainToggle")?.addEventListener("click", () => this.toggleMetronome());
-
       $("bpmSlider")?.addEventListener("input", (e) => this.setBpm(Number(e.target.value)));
       $("bpmMinus")?.addEventListener("click", () => this.setBpm(this.bpm - 1));
       $("bpmPlus")?.addEventListener("click", () => this.setBpm(this.bpm + 1));
@@ -154,6 +160,13 @@
       });
     }
 
+    onEnterView() {
+      this.drawDial();
+      if (!this.live && !this.userPaused) {
+        this.startTuner(true);
+      }
+    }
+
     resetFilters() {
       this.recentMidi.length = 0;
       this.smoothedMidi = null;
@@ -166,24 +179,29 @@
     syncUI() {
       if ($("globalA4")) $("globalA4").value = this.a4;
       if ($("dialA4Label")) $("dialA4Label").textContent = `A4 = ${this.a4}Hz`;
-      if ($("forkA4Tag")) $("forkA4Tag").textContent = `A4 = ${this.a4} Hz`;
       if ($("dialTolBtn")) $("dialTolBtn").textContent = `判准 ±${this.tolerance}¢`;
       if ($("tunerAntiState")) $("tunerAntiState").textContent = this.antiInterference ? "开" : "关";
       $("tunerAntiBtn")?.classList.toggle("on", this.antiInterference);
 
+      const pill = $("dialLivePill");
+      if (pill) {
+        pill.textContent = this.live ? "● 自动监听中" : "⏸ 已暂停（点表盘继续）";
+        pill.classList.toggle("paused", !this.live);
+      }
+
+      document.querySelectorAll(".dm-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.disp === this.displayMode);
+      });
+
       const key = this.mode > 0 ? this.mode : 69;
       if ($("tunerForkLabel")) {
-        $("tunerForkLabel").textContent = `听标准音 ${Practice.noteName(key)} (${Practice.solfegeName(key)})`;
+        $("tunerForkLabel").textContent =
+          this.displayMode === "solfege" ? Practice.solfegeName(key) : Practice.noteName(key);
       }
 
       document.querySelectorAll("#tunerModes button").forEach((b) => {
         b.classList.toggle("active", Number(b.dataset.mode) === this.mode);
       });
-
-      for (const m of [55, 62, 69, 76]) {
-        const el = $(`hz-${m}`);
-        if (el) el.textContent = Practice.midiToHz(m, this.a4).toFixed(1) + " Hz";
-      }
 
       if ($("tunerBpmVal")) $("tunerBpmVal").textContent = this.bpm;
       if ($("metroBpmBig")) $("metroBpmBig").textContent = this.bpm;
@@ -212,12 +230,6 @@
           dotsWrap.append(d);
         }
       }
-
-      if ($("tunerPowerBtn")) {
-        $("tunerPowerBtn").textContent = this.live ? "⏹ 停止调音" : "🎙 开始调音";
-        $("tunerPowerBtn").classList.toggle("danger", this.live);
-        $("tunerPowerBtn").classList.toggle("jade", !this.live);
-      }
     }
 
     playReferenceTone(midiKey) {
@@ -232,30 +244,21 @@
       const now = ctx.currentTime;
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(0.22, now + 0.04);
-      gain.gain.setValueAtTime(0.22, now + 1.9);
-      gain.gain.exponentialRampToValueAtTime(0.0005, now + 2.3);
+      gain.gain.linearRampToValueAtTime(0.2, now + 0.04);
+      gain.gain.setValueAtTime(0.2, now + 1.8);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 2.2);
       gain.connect(ctx.destination);
-
-      // Warm violin-like harmonic tone (fundamental + gentle 2nd & 3rd harmonics)
-      const oscs = [
-        [1, 0.72],
-        [2, 0.2],
-        [3, 0.08],
-      ].map(([h, w]) => {
+      const oscs = [[1, 0.7], [2, 0.22], [3, 0.08]].map(([h, w]) => {
         const o = ctx.createOscillator();
         const g = ctx.createGain();
-        o.type = "sine";
         o.frequency.value = freq * h;
         g.gain.value = w;
         o.connect(g).connect(gain);
         o.start(now);
-        o.stop(now + 2.35);
+        o.stop(now + 2.25);
         return o;
       });
-      this.forkOsc = {
-        stop: () => oscs.forEach((o) => { try { o.stop(); } catch {} }),
-      };
+      this.forkOsc = { stop: () => oscs.forEach((o) => { try { o.stop(); } catch {} }) };
       $("tunerForkBtn")?.classList.add("playing");
       oscs[0].onended = () => {
         this.forkOsc = null;
@@ -283,7 +286,6 @@
         o.connect(g).connect(ctx.destination);
         o.start();
         o.stop(ctx.currentTime + 0.045);
-
         const dots = $("metroDots")?.children || [];
         for (let i = 0; i < dots.length; i++) dots[i].classList.toggle("lit", i === idx);
         this.beatIndex++;
@@ -302,7 +304,7 @@
       this.syncUI();
     }
 
-    async startTuner() {
+    async startTuner(silentOnFail = false) {
       if (this.live) return;
       try {
         const ctx = this.ensureAudio();
@@ -334,8 +336,8 @@
           this.rafId = requestAnimationFrame(loop);
         };
         this.rafId = requestAnimationFrame(loop);
-      } catch (err) {
-        if (window.toast) window.toast("无法打开麦克风，请检查系统麦克风权限");
+      } catch {
+        if (!silentOnFail && window.toast) window.toast("点击表盘授权麦克风即可开始调音");
         this.stopTuner();
       }
     }
@@ -357,14 +359,12 @@
       const sr = this.audioCtx.sampleRate;
       this.analyser.getFloatTimeDomainData(this.buf4096);
 
-      // Compute raw energy for bottom waveform visual
       let rawSq = 0;
       for (let i = 0; i < 1024; i++) rawSq += this.buf4096[3072 + i] ** 2;
       const rawRms = Math.sqrt(rawSq / 1024);
       this.wave.shift();
       this.wave.push(Math.min(1, rawRms * 5.2));
 
-      // Pause updates while playing reference fork tone to avoid self-feedback
       if (this.forkOsc) {
         this.drawDial();
         return;
@@ -375,16 +375,11 @@
 
       if (this.antiInterference) {
         const res = this.pitchEngine.analyze(this.buf4096, {
-          sr,
-          a4: this.a4,
-          mode: this.mode,
-          trackLock: true,
-          isFullWindow: true,
+          sr, a4: this.a4, mode: this.mode, trackLock: true, isFullWindow: true,
         });
         freq = res.freq;
         noisy = res.noisy;
       } else {
-        // Standard high-precision HPF + MPM
         const slice = this.buf4096.subarray(2048);
         this.hpf.reset();
         const filt = this.hpf.processBlock(slice, this.buf2048);
@@ -433,10 +428,8 @@
             this.trace.push(null);
             this.lastTraceKey = k;
           }
-          this.trace.push({
-            cents: this.currentReading.cents,
-            label: switched ? this.currentReading.letter : null,
-          });
+          const lbl = this.displayMode === "solfege" ? this.currentReading.solfege : this.currentReading.letter;
+          this.trace.push({ cents: this.currentReading.cents, label: switched ? lbl : null });
         } else {
           this.trace.push(null);
           this.lastTraceKey = -1;
@@ -451,70 +444,71 @@
       const c = this.ctx2d;
       if (!c) return;
       const W = 760;
-      const H = 620;
+      const H = 600;
       c.clearRect(0, 0, W, H);
-
-      // 1. Upper dark charcoal gauge background
-      c.fillStyle = "#26303a";
-      c.fillRect(0, 0, W, 310);
-
-      // Middle charcoal band for huge note name (matching reference pro tuner layout!)
-      c.fillStyle = "#36434f";
-      c.fillRect(0, 310, W, 152);
-
-      // Lower dark pitch trace + waveform area
-      c.fillStyle = "#1d262f";
-      c.fillRect(0, 462, W, H - 462);
 
       const reading = this.currentReading;
       const key = reading ? reading.key : this.mode > 0 ? this.mode : null;
       const cents = reading ? reading.cents : null;
       const inZone = cents != null && Math.abs(cents) <= this.tolerance;
 
-      // Target frequency header (plenty of clearance above 0-cent tick label)
-      c.textAlign = "center";
-      c.fillStyle = "#79b8ff";
-      c.font = '600 22px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
-      if (reading) {
-        c.fillText(`${reading.name} (${reading.solfege}): ${reading.freq.toFixed(1)} Hz`, W / 2, 54);
-      } else if (key != null) {
-        c.fillText(
-          `目标 ${Practice.noteName(key)} (${Practice.solfegeName(key)}): ${Practice.midiToHz(key, this.a4).toFixed(1)} Hz`,
-          W / 2,
-          54
-        );
-      } else {
-        c.fillStyle = "#8ca2b8";
-        c.fillText(this.live ? "请拉响琴弦…" : "点击下方「开始调音」开启拾音", W / 2, 54);
+      // 1. Upper charcoal gauge panel
+      c.fillStyle = "#26303a";
+      c.fillRect(0, 0, W, 304);
+
+      // 2. Middle hero band — glows lush emerald when in tune!
+      c.fillStyle = inZone ? "#1e4234" : "#34414e";
+      c.fillRect(0, 304, W, 146);
+      if (inZone) {
+        c.fillStyle = "rgba(110, 231, 85, 0.14)";
+        c.fillRect(0, 304, W, 146);
       }
 
-      // Precision semicircular gauge (-50 to +50 cents)
-      const cx = W / 2;
-      const cy = 332;
-      const rOuter = 212;
-      const rInner = 182;
-      const maxDeg = 58; // +/-58 degrees sweep
+      // 3. Lower dark pitch trace + waveform area
+      c.fillStyle = "#1d262f";
+      c.fillRect(0, 450, W, H - 450);
 
-      // Center safe zone wedge glow
+      const labelOf = (k) => (this.displayMode === "solfege" ? Practice.solfegeName(k) : Practice.noteName(k));
+
+      // Header frequency line
+      c.textAlign = "center";
+      c.fillStyle = inZone ? "#86efac" : "#79b8ff";
+      c.font = '600 19px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      if (reading) {
+        c.fillText(`${labelOf(reading.key)}: ${reading.freq.toFixed(1)} Hz`, W / 2, 60);
+      } else if (key != null) {
+        c.fillStyle = "#94acc4";
+        c.fillText(`目标 ${labelOf(key)}: ${Practice.midiToHz(key, this.a4).toFixed(1)} Hz`, W / 2, 60);
+      } else {
+        c.fillStyle = "#8ca2b8";
+        c.fillText(this.live ? "请拉响琴弦…" : "点击表盘开启监听", W / 2, 60);
+      }
+
+      // Precision semicircular gauge
+      const cx = W / 2;
+      const cy = 324;
+      const rOuter = 206;
+      const rInner = 176;
+      const maxDeg = 58;
+
       c.save();
       c.beginPath();
       c.moveTo(cx, cy);
       const tolRad = ((this.tolerance / 50) * maxDeg * Math.PI) / 180;
       c.arc(cx, cy, rInner - 8, -Math.PI / 2 - tolRad, -Math.PI / 2 + tolRad);
       c.closePath();
-      c.fillStyle = inZone ? "rgba(140, 224, 75, 0.20)" : "rgba(120, 170, 195, 0.11)";
+      c.fillStyle = inZone ? "rgba(110, 231, 85, 0.28)" : "rgba(120, 170, 195, 0.11)";
       c.fill();
       c.restore();
 
-      // 100 fine tick marks
       for (let i = -50; i <= 50; i += 1) {
         const major = i % 10 === 0;
         const mid = i % 5 === 0;
         if (!major && !mid && i % 2 !== 0) continue;
         const ang = -Math.PI / 2 + ((i / 50) * maxDeg * Math.PI) / 180;
         const inside = Math.abs(i) <= this.tolerance;
-        const len = major ? 28 : mid ? 19 : 13;
-        c.strokeStyle = inside ? "#9ae64b" : major ? "#9cb6d4" : "#5e768f";
+        const len = major ? 27 : mid ? 18 : 12;
+        c.strokeStyle = inside ? "#7ae958" : major ? "#9cb6d4" : "#5e768f";
         c.lineWidth = major ? 2.8 : 1.5;
         c.beginPath();
         c.moveTo(cx + Math.cos(ang) * (rOuter - len), cy + Math.sin(ang) * (rOuter - len));
@@ -522,176 +516,141 @@
         c.stroke();
 
         if (major) {
-          c.fillStyle = inside ? "#a8f05b" : "#8aa6c4";
+          c.fillStyle = inside ? "#96f275" : "#8aa6c4";
           c.font = "600 15px -apple-system, sans-serif";
-          const tx = cx + Math.cos(ang) * (rOuter + 20);
-          const ty = cy + Math.sin(ang) * (rOuter + 20) + 5;
-          c.fillText(String(i), tx, ty);
+          c.fillText(
+            String(i),
+            cx + Math.cos(ang) * (rOuter + 19),
+            cy + Math.sin(ang) * (rOuter + 19) + 5
+          );
         }
       }
 
-      // Adjacent note labels left & right (e.g. G#4 / A#4)
       if (key != null) {
-        c.font = "600 17px -apple-system, sans-serif";
+        c.font = "600 16px -apple-system, sans-serif";
         c.fillStyle = "#8aa6c4";
         c.textAlign = "left";
-        c.fillText(Practice.noteName(key - 1), 62, 294);
+        c.fillText(labelOf(key - 1), 62, 286);
         c.textAlign = "right";
-        c.fillText(Practice.noteName(key + 1), W - 62, 294);
+        c.fillText(labelOf(key + 1), W - 62, 286);
         c.textAlign = "center";
       }
 
-      // NOISY badge (left inside dial, like reference app)
+      // NOISY lamp
       c.font = "700 22px -apple-system, sans-serif";
       c.fillStyle = this.isNoisy ? "#fbbf24" : "rgba(148, 163, 184, 0.14)";
-      c.fillText("NOISY", cx - 122, 266);
+      c.fillText("NOISY", cx - 122, 260);
 
-      // Right cent digital readout box (reference app signature!)
+      // Right cent digital box
       const boxX = cx + 52;
-      const boxY = 230;
+      const boxY = 224;
       const boxW = 148;
-      const boxH = 56;
-      c.fillStyle = "rgba(44, 62, 82, 0.85)";
-      c.strokeStyle = cents == null ? "#51657a" : inZone ? "#8ce04b" : cents > 0 ? "#ef4444" : "#5cc8ff";
-      c.lineWidth = 2;
+      const boxH = 54;
+      c.fillStyle = inZone ? "rgba(30, 82, 54, 0.9)" : "rgba(44, 62, 82, 0.85)";
+      c.strokeStyle = cents == null ? "#51657a" : inZone ? "#6ee755" : cents > 0 ? "#ef4444" : "#5cc8ff";
+      c.lineWidth = 2.2;
       this.roundRect(c, boxX, boxY, boxW, boxH, 10);
       c.fill();
       c.stroke();
-      c.font = "700 32px -apple-system, sans-serif";
-      c.fillStyle = cents == null ? "#7b91a8" : inZone ? "#9ae64b" : cents > 0 ? "#fca5a5" : "#7dd3fc";
+      c.font = "700 31px -apple-system, sans-serif";
+      c.fillStyle = cents == null ? "#7b91a8" : inZone ? "#86efac" : cents > 0 ? "#fca5a5" : "#7dd3fc";
       const centStr = cents == null ? "— ¢" : `${cents > 0 ? "+" : ""}${cents}¢`;
-      c.fillText(centStr, boxX + boxW / 2, boxY + 39);
+      c.fillText(centStr, boxX + boxW / 2, boxY + 38);
 
-      // Bold Red Needle (or Green when locked in tune)
+      // Needle
       if (cents != null) {
         const clamped = Math.max(-50, Math.min(50, cents));
         const ang = -Math.PI / 2 + ((clamped / 50) * maxDeg * Math.PI) / 180;
-        c.strokeStyle = inZone ? "#8ce04b" : "#ef4444";
+        c.strokeStyle = inZone ? "#6ee755" : "#ef4444";
         c.lineWidth = 5;
         c.lineCap = "round";
         c.beginPath();
         c.moveTo(cx, cy);
         c.lineTo(cx + Math.cos(ang) * (rOuter - 4), cy + Math.sin(ang) * (rOuter - 4));
         c.stroke();
-        c.fillStyle = inZone ? "#8ce04b" : "#ef4444";
+        c.fillStyle = inZone ? "#6ee755" : "#ef4444";
         c.beginPath();
         c.arc(cx, cy, 8, 0, Math.PI * 2);
         c.fill();
       }
 
-      // 2. Huge centered Note Name + Solfege (Do Re Mi Fa Sol La Si)
+      // 2. SINGLE MASSIVE CENTERED NOTE OR SOLFEGE — TURNS VIVID GREEN WHEN IN TUNE!
+      c.textAlign = "center";
       if (key != null) {
-        const noteFull = Practice.noteName(key);
-        const sol = Practice.solfegeName(key);
-        const num = Practice.solfegeNum(key);
-        c.fillStyle = "#ffffff";
-        c.font = "700 104px -apple-system, BlinkMacSystemFont, sans-serif";
-        c.textAlign = "center";
-        c.fillText(noteFull, cx - 54, 418);
+        const heroText = this.displayMode === "solfege" ? Practice.solfegeName(key) : Practice.noteName(key);
+        const heroColor = cents == null ? "#ffffff" : inZone ? "#6ee755" : cents < 0 ? "#7dd3fc" : "#fca5a5";
+        c.fillStyle = heroColor;
+        const heroSize = heroText.length >= 3 ? 98 : 114;
+        c.font = `750 ${heroSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        c.fillText(heroText, cx, 412);
 
-        // Solfege pill next to big note
-        const pillX = cx + 74;
-        const pillY = 348;
-        c.fillStyle = inZone ? "rgba(140, 224, 75, 0.18)" : "rgba(125, 211, 252, 0.15)";
-        c.strokeStyle = inZone ? "#8ce04b" : "#5cc8ff";
-        c.lineWidth = 1.6;
-        this.roundRect(c, pillX, pillY, 136, 76, 14);
-        c.fill();
-        c.stroke();
-
-        c.fillStyle = inZone ? "#a8f05b" : "#bae6fd";
-        c.font = "700 34px -apple-system, sans-serif";
-        c.fillText(sol, pillX + 68, pillY + 42);
-        c.fillStyle = "#cbd5e1";
-        c.font = "600 16px -apple-system, sans-serif";
-        const statusTxt =
-          cents == null
-            ? `唱名 ${num}`
-            : inZone
-              ? `简谱 ${num} · 准确`
-              : cents < 0
-                ? `简谱 ${num} · 偏低`
-                : `简谱 ${num} · 偏高`;
-        c.fillText(statusTxt, pillX + 68, pillY + 66);
+        // Subtle status caption right below hero when active
+        if (cents != null) {
+          c.font = "650 15px -apple-system, sans-serif";
+          c.fillStyle = inZone ? "#86efac" : cents < 0 ? "#bae6fd" : "#fecaca";
+          const st = inZone ? "音准准确" : cents < 0 ? `偏低 ${-cents}¢` : `偏高 +${cents}¢`;
+          c.fillText(st, cx, 439);
+        }
       } else {
         c.fillStyle = "#94a3b8";
-        c.font = "700 72px -apple-system, sans-serif";
-        c.fillText("—", cx, 410);
+        c.font = "700 76px -apple-system, sans-serif";
+        c.fillText("—", cx, 404);
       }
 
-      // 3. Real-time scrolling Pitch Trace (-40..+40 cents)
+      // 3. Scrolling Pitch Trace
       const gLeft = 46;
       const gRight = W - 18;
-      const gTop = 474;
-      const gBottom = 568;
+      const gTop = 462;
+      const gBottom = 550;
       const gMid = (gTop + gBottom) / 2;
       const gHalf = (gBottom - gTop) / 2;
 
-      // Safe +/-tolerance green band
       const bandH = (this.tolerance / 45) * gHalf;
-      c.fillStyle = "rgba(140, 224, 75, 0.11)";
+      c.fillStyle = "rgba(110, 231, 85, 0.12)";
       c.fillRect(gLeft, gMid - bandH, gRight - gLeft, bandH * 2);
 
-      // Grid lines
       c.font = "500 11px -apple-system, sans-serif";
       c.textAlign = "right";
       for (const v of [-40, -20, -10, 0, 10, 20, 40]) {
         const y = gMid - (v / 45) * gHalf;
-        c.strokeStyle = v === 0 ? "rgba(140,224,75,0.45)" : "rgba(148,163,184,0.16)";
+        c.strokeStyle = v === 0 ? "rgba(110,231,85,0.45)" : "rgba(148,163,184,0.16)";
         c.lineWidth = v === 0 ? 1.4 : 1;
         c.beginPath();
         c.moveTo(gLeft, y);
         c.lineTo(gRight, y);
         c.stroke();
-        if (Math.abs(v) !== 20) {
-          c.fillStyle = "#8aa0b8";
-          c.fillText(String(v), gLeft - 8, y + 4);
+        if (v === -40 || v === 0 || v === 40) {
+          c.fillStyle = v === 0 ? "#86efac" : "#8aa0b8";
+          c.fillText(v > 0 ? "+40" : String(v), gLeft - 8, y + 4);
         }
       }
-      for (let i = 0; i <= 14; i++) {
-        const x = gLeft + (i / 14) * (gRight - gLeft);
-        c.strokeStyle = "rgba(148,163,184,0.10)";
-        c.beginPath();
-        c.moveTo(x, gTop);
-        c.lineTo(x, gBottom);
-        c.stroke();
-      }
 
-      // Trace polyline
       c.strokeStyle = "#ffffff";
-      c.lineWidth = 2.6;
+      c.lineWidth = 2.5;
       c.lineJoin = "round";
       c.beginPath();
       let drawing = false;
       const stepX = (gRight - gLeft) / 139;
       for (let i = 0; i < this.trace.length; i++) {
         const pt = this.trace[i];
-        if (!pt) {
-          drawing = false;
-          continue;
-        }
+        if (!pt) { drawing = false; continue; }
         const x = gRight - (this.trace.length - 1 - i) * stepX;
         const y = gMid - (Math.max(-45, Math.min(45, pt.cents)) / 45) * gHalf;
-        if (!drawing) {
-          c.moveTo(x, y);
-          drawing = true;
-        } else {
-          c.lineTo(x, y);
-        }
+        if (!drawing) { c.moveTo(x, y); drawing = true; } else c.lineTo(x, y);
         if (pt.label && x > gLeft + 14) {
           c.fillStyle = "#cbd5e1";
-          c.font = "600 13px -apple-system, sans-serif";
+          c.font = "600 12.5px -apple-system, sans-serif";
           c.textAlign = "center";
-          c.fillText(pt.label, x, gTop + 14);
+          c.fillText(pt.label, x, gTop + 13);
         }
       }
       c.stroke();
 
-      // 4. Bottom live audio waveform bars
-      const wTop = 580;
-      const wH = 30;
+      // 4. Bottom live waveform bars
+      const wTop = 562;
+      const wH = 28;
       const barW = (gRight - gLeft) / this.wave.length;
-      c.fillStyle = "#6289b8";
+      c.fillStyle = inZone ? "#6ee755" : "#6289b8";
       for (let i = 0; i < this.wave.length; i++) {
         const amp = Math.max(2, this.wave[i] * wH);
         const x = gLeft + i * barW;

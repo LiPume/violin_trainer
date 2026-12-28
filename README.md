@@ -1,12 +1,12 @@
-<h1 align="center">𝄞 弦音 · Violin Trainer 2.0</h1>
+<h1 align="center">𝄞 弦音 · Violin Trainer 2.1</h1>
 
 <p align="center">
   <strong>面向独奏与乐团排练的小提琴全栈练琴工作台（Android + macOS + 跨平台离线版）</strong><br />
-  近场抗干扰音高引擎 · 自由速度实时跟谱 · 开源 AI 高精度识谱 (homr) · 灾难乐段循环慢练 · 现代月历打卡
+  文件夹乐谱库 · 出版级紧凑谱面 · 原地 Sibelius 快捷键改谱 · 音阶发声陪练 · 大字居中变绿调音盘 · 排练抗干扰引擎
 </p>
 
 <p align="center">
-  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><strong>直接下载 v2.0.0 安装包</strong></a>
+  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><strong>直接下载 v2.1.0 安装包</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="#3-分钟快速上手">快速上手</a>
   &nbsp;&middot;&nbsp;
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><img src="https://img.shields.io/badge/Release-v2.0.0-2563eb?style=flat-square" alt="Release v2.0.0" /></a>
+  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><img src="https://img.shields.io/badge/Release-v2.1.0-2563eb?style=flat-square" alt="Release v2.1.0" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20APK-0e8a6a?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal%20DMG-13253f?style=flat-square" alt="macOS Universal" />
   <img src="https://img.shields.io/badge/OMR-homr%2096%25--100%25-d97706?style=flat-square" alt="OMR homr" />
@@ -30,29 +30,30 @@
 <br />
 
 <p align="center">
-  <img src="docs/assets/showcase-tuner.png" width="920" alt="弦音 2.0 专业深炭灰调音表盘、唱名显示、抗干扰模式与实时音高曲线" />
+  <img src="docs/assets/showcase-library.png" width="920" alt="弦音 2.1 文件夹式个人乐谱库主页，带每首曲目旋律封面预览" />
 </p>
 
 ---
 
 ## 3 分钟快速上手
 
-前往 [**GitHub Releases 最新版 (v2.0.0)**](https://github.com/LiPume/violin_trainer/releases/latest) 按设备下载，**无需任何编程环境，开箱即用**：
+前往 [**GitHub Releases 最新版 (v2.1.0)**](https://github.com/LiPume/violin_trainer/releases/latest) 按设备下载，**无需任何编程环境，开箱即用**：
 
 | 平台 | 安装包 | 说明 |
 | --- | --- | --- |
-| **Android 手机** | `ViolinTrainer-2.0.0.apk` | Android 8.0+ 手机浏览器下载后直接点击安装；支持拍照/相册/PDF/MusicXML 全格式导入 |
-| **macOS 电脑** | `Xianyin-macOS-Universal-2.0.0.dmg` | 支持 Apple Silicon 与 Intel（macOS 13+）；双击挂载后拖入「应用程序」即可使用 |
-| **Windows / 免安装版** | `Xianyin-Offline-2.0.0.zip` | 完整解压后用 Chrome / Edge 打开 `index.html`，所有数据仅保存在本机 |
+| **Android 手机** | `ViolinTrainer-2.1.0.apk` | Android 8.0+ 手机直接点击安装；含 5 大标签（调音 / 节拍 / 音阶 / 练琴 / 日历）与拍照/相册/PDF/MusicXML 全格式导入 |
+| **macOS 电脑** | `Xianyin-macOS-Universal-2.1.0.dmg` | 支持 Apple Silicon 与 Intel（macOS 13+）；双击挂载后拖入「应用程序」即可使用 |
+| **Windows / 免安装版** | `Xianyin-Offline-2.1.0.zip` | 完整解压后用 Chrome / Edge 打开 `index.html`，所有数据仅保存在本机 |
 
 > **首次打开 macOS 提示未公证时**：右键点击「弦音.app」→ 选择「打开」，或在「系统设置 → 隐私与安全性」点击「仍要打开」即可正常使用。
 
 ### 推荐日常练琴流程
 
-1. **排练前 10 秒调弦**：打开「调音与节拍」，默认 `A4 = 442 Hz`（可自由调整 `400–480 Hz`），同步显示音名与固定调唱名（`Do Re Mi Fa Sol La Si`）。在嘈杂排练厅打开 **🛡 抗干扰**，有效屏蔽周围大提琴/管乐干扰。
-2. **一键导入乐谱**：拖入或选择 **照片（JPG/PNG/WebP）/ PDF / MusicXML / MXL**，自动生成清晰电子谱。需要微调时切换至「谱面校对」标签，原谱与电子谱同步校对并支持导出标准 MusicXML 传给手机。
-3. **实时跟谱与录音复盘**：在「练琴与跟谱」点击「开始录音练琴」，无需节拍器也能**根据琴声实时推进谱面光标**；中途可随时 **⏸ 暂停 / ▶ 继续 / ↺ 放弃重录 / ✓ 完成复盘**（中途停止依然按已演奏部分精准打分）。
-4. **攻克最薄弱乐段**：复盘页自动定位偏差最集中的**「最需改进乐段」**，一键 **🔁 循环重播此段** 反复细听问题，或点击 **🐢 75% 慢练这段** 立即降速重练；全部记录自动同步至月历打卡。
+1. **进门 5 秒自动调音**：打开「调音」，**默认全音域自动实时拾音**（无需点击多余的开始按钮，轻触表盘即可暂停/继续）。支持「音名 `A4` / 唱名 `La`」一键切换，中央单个超大字号居中显示；**拉准瞬间整块中栏背景与大字同步变亮绿**，余光一眼看清。排练厅嘈杂时打开 **🛡 抗干扰** 过滤低音与旁人乐器。
+2. **开练 5 分钟音阶热身**：切到「🪜 音阶陪练」，选择 12 个大调或 7 个常用小调（大调音阶 / 旋律小调 / 自然小调 / 主三和弦琶音，1–2 八度）。点 **🔊 示范领奏跟拉** 或 **🎻 持续主音 Drone**，设备用温暖弦乐音色自动发声陪练，电脑端还会实时测音准把拉准的音符标绿。
+3. **像文件夹一样管理你的曲库**：电脑端首屏即「我的乐谱夹」，按文件夹（正在排练 / 独奏收藏 / 练习曲 / 自定义文件夹）与星标分类展示每首曲子的旋律封面；拖入 **照片 / PDF / MusicXML** 即可自动识谱收藏。
+4. **出版级紧凑谱面 + 原地 Sibelius 改谱**：点开曲子进入纯净乐谱纸，顶部一键切换 **`🎻 练琴模式` ⇄ `✏️ 编辑谱面`**。发现识谱错音时直接在谱面上点选，按西贝柳斯习惯键位（`A–G` 改音名、`1–6` 改时值、`.` 切附点、`7/8/9/0` 临时记号、`↑/↓` 与 `Shift+↑/↓` 移高移八度、`⌘Z/⌘⇧Z` 撤销重做）秒修并实时同步。
+5. **实时跟谱与攻克灾难乐段**：点「开始录音练琴」即根据琴声自动推进光标（支持暂停/继续/放弃/中途完成复盘），复盘页自动锁定最薄弱连续乐段，支持 **🔁 循环重播此段** 与 **🐢 75% 慢练这段**，全部记录自动汇总进月历打卡。
 
 ---
 
@@ -61,21 +62,33 @@
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/assets/showcase-practice.png" width="450" alt="练琴与跟谱工作台" /><br />
-      <strong>沉浸练琴与灾难乐段复盘</strong><br />
-      <sub>音高驱动实时跟谱 · 音准/节奏 KPI · 最需改进乐段循环重播与 75% 慢练</sub>
+      <img src="docs/assets/showcase-practice.png" width="450" alt="出版级紧凑五线谱与练琴工作台" /><br />
+      <strong>出版级紧凑谱面与实时跟谱</strong><br />
+      <sub>小节号紧贴谱头不占空间 · 75%–125% 缩放 · 自由速度跟谱与灾难乐段慢练</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/assets/showcase-tuner.png" width="450" alt="专业深炭灰调音表盘与节拍器" /><br />
-      <strong>精密调音表盘与节拍器</strong><br />
-      <sub>±50¢ 精细刻度 · 唱名 Do-Re-Mi-Fa-Sol-La-Si · NOISY 抗噪灯 · 实时音高轨迹与波形</sub>
+      <img src="docs/assets/showcase-editor.png" width="450" alt="谱面内原地 Sibelius 快捷键编辑" /><br />
+      <strong>谱面原地编辑 &amp; Sibelius 快捷键</strong><br />
+      <sub>练琴/编辑一键同屏切换 · A–G 改音名 · 1–6 改时值 · 60 步撤销重做 · 实时同步</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/assets/showcase-editor.png" width="450" alt="谱面校对与人工精修工作台" /><br />
-      <strong>谱面校对与键盘极速精修</strong><br />
-      <sub>原谱可折叠对照 · 方向键选音/改音高 · 拍数自动校验 · 导出标准 MusicXML</sub>
+      <img src="docs/assets/showcase-scales.png" width="450" alt="12 大调与 7 小调发声陪练" /><br />
+      <strong>双端音阶与琶音发声陪练</strong><br />
+      <sub>12 大调 + 7 小调（自然/旋律/琶音）· 示范领奏跟拉 · 持续主音 Drone · 实时标绿</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/showcase-tuner.png" width="450" alt="大字居中变绿调音表盘与节拍器" /><br />
+      <strong>自动监听大字变绿调音盘</strong><br />
+      <sub>音名/唱名互斥切换居中放大 · 拉准整块变绿 · 抗干扰排练模式 · 顶部精巧音叉</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/showcase-library.png" width="450" alt="文件夹式曲库主页" /><br />
+      <strong>文件夹式个人曲库主页</strong><br />
+      <sub>自定义文件夹与星标筛选 · 自动跳过前奏休止渲染旋律封面 · 历史最高分徽章</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/showcase-calendar.png" width="450" alt="现代月历练习日历" /><br />
@@ -108,15 +121,19 @@
 | 弦乐排练《寻一页星光》33–53 | 50.4% | **68.9% (1.4×)** | 25.6% | **6.8% (↓73%)** |
 | 独奏《克莱采尔》4 组练习 (A/B/C/D) | — | **100% 匹配 (32/32, 32/32, 24/24, 4/4)** | — | **0 多余音** |
 
-### 2. 自由速度实时跟谱与半全局复盘
+### 2. Sibelius 风格原地改谱快捷键（电脑端编辑模式）
 
-- **音高驱动 Online Score Follower**：无需打开节拍器，根据实时音高与换弓能量谷值在滑动窗口内平滑推进电子谱高亮光标并自动居中滚屏；开节拍时自动融合预备四拍与节拍先验。
-- **完整录音控制**：支持随时 **⏸ 暂停 / ▶ 继续 / ↺ 放弃重录 / ✓ 完成复盘**。
-- **半全局前缀对齐（Semi-Global Prefix Alignment）**：只拉了前半首或前几小节就点击完成时，不会把未演奏的尾部算成漏音，依然精准计算已演奏段落的音准分、节奏稳定度与最需改进乐段。
+| 快捷键 | 操作 | 快捷键 | 操作 |
+| --- | --- | --- | --- |
+| `A`–`G` | 直接设为最近八度的对应音名 | `1`–`6` | 32 分 / 16 分 / 8 分 / 4 分 / 2 分 / 全音符 |
+| `↑` / `↓` | 音高微调 ±1 级 | `Shift + ↑` / `↓` | 整八度升降（±8va） |
+| `.`（句点） | 切换附点时值 | `7` / `8` / `9` / `0` | 升号 ♯ / 降号 ♭ / 还原 ♮ / 随调号 |
+| `R` / `T` / `B` | 切换休止符 / 延音线 / 小节线 | `I` 或 `空格` / `Delete` | 后插新音符 / 删除选中音符 |
+| `←` / `→` | 切换上一个 / 下一个音符 | `⌘Z` / `⌘⇧Z` | 60 步撤销 / 重做 |
 
 ### 3. 开源 AI 高精度识谱与全格式导入
 
-- 深度集成成熟开源深度学习 OMR 引擎 [**homr**](https://github.com/liebharc/homr)（MIT 协议，UNet 分割 + Polyphonic-TrOMR Transformer，ONNX Runtime CPU 运行，无需 GPU）并内置**彩色手写笔迹清洗预处理**（自动去除蓝/红/绿/紫手写指法与弓法标记，保留纯黑印刷谱面）。
+- 深度集成开源深度学习 OMR 引擎 [**homr**](https://github.com/liebharc/homr)（MIT 协议，UNet 分割 + Polyphonic-TrOMR Transformer，ONNX Runtime CPU 运行，无需 GPU）并内置**彩色手写笔迹清洗预处理**（自动去除蓝/红/绿/紫手写指法与弓法标记，保留纯黑印刷谱面）。
 - 在 4 类高难度真实谱面上的实测精确音高匹配率（LCS）：
   - 含水印与印刷指法谱（6/8 拍）：**100.0%**（188/188）
   - 手机斜拍纸质谱（5/4 拍含三/五连音）：**100.0%**（200/200）
@@ -131,7 +148,7 @@
 在 Mac 上安装 [`uv`](https://docs.astral.sh/uv/)（`brew install uv`）后，打开「弦音.app」即自动检测到 `homr` 高精度 AI 识谱（首次导入自动下载约 70 MB 轻量 ONNX 权重，之后每页仅需 6–7 秒）。
 
 如需让同一 Wi-Fi 下的 Android 手机也调用电脑的高精度 AI 识谱：
-1. 在 macOS 应用左下角点击 **「📡 手机 AI 识谱服务 → 启动局域网服务」**（免安装浏览器版可在终端运行 `python3 desktop/omr_bridge.py --serve`）。
+1. 在 macOS 应用右上角点击 **「📡 手机识谱 → 启动局域网服务」**（免安装浏览器版可在终端运行 `python3 desktop/omr_bridge.py --serve`）。
 2. 在 Android 手机「练琴 → 导入乐谱 → 配置电脑 AI 识谱服务」中填入屏幕显示的局域网地址（如 `http://192.168.x.x:8766`）。
 3. 之后在手机端拍照、选图或导入 PDF 时会自动调用电脑 `homr` 识别；离开局域网则自动无缝降级为手机本地离线识谱。
 
@@ -139,7 +156,7 @@
 
 ## 隐私与开源许可
 
-- **100% 本地离线存储**：录音、练习日历、笔记和乐谱均保存在设备本地，无任何账号注册或云端上传；公开代码库与 Release 不包含任何第三方版权曲谱。
+- **100% 本地离线存储**：录音、练习日历、笔记、文件夹分类和乐谱均保存在设备本地，无任何账号注册或云端上传；公开代码库与 Release 不包含任何第三方版权曲谱。
 - **核心开源组件致谢**：
   - [TarsosDSP v2.6.0](https://github.com/JorenSix/TarsosDSP)（GNU GPL v3，Android 端标准模式 YIN 检测器）
   - [Pitchy](https://github.com/ianprime0509/pitchy) & [fft.js](https://github.com/indutny/fft.js)（MIT，桌面端 MPM 检测）
@@ -159,7 +176,7 @@
 需要 Node.js 20+ 与 Xcode Command Line Tools：
 
 ```sh
-# 运行桌面端全部算法、跟谱、抗干扰与导出单元测试
+# 运行桌面端全部算法、跟谱、抗干扰、音阶生成与导出单元测试（11 项）
 node --test desktop/test.cjs
 
 # 构建 macOS Universal DMG/ZIP 与跨平台免安装离线版 ZIP（输出至 build/desktop/）
@@ -174,7 +191,7 @@ bash desktop/package.sh
 # 标准 Gradle 构建
 ./gradlew testDebugUnitTest assembleDebug
 
-# 本机快速构建、JUnit 单元测试与签名校验（输出 app/build/outputs/apk/local/ViolinTrainer.apk）
+# 本机快速构建、JUnit 单元测试（14 项）与 v2/v3 签名校验（输出 app/build/outputs/apk/local/ViolinTrainer.apk）
 bash tools/build_local.sh
 
 # 启用真实录音回归测试（需本地 ffmpeg 与 demo/*.m4a）

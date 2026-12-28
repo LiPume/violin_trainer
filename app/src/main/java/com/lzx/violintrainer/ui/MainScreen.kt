@@ -39,7 +39,6 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     private fun importedDir() = File(host.noBackupFilesDir, "library").apply { mkdirs() }
 
     private val scores = buildList<Score> {
-        // Load bundled personal library MusicXML if present (included in local personal APK, absent from public APK)
         runCatching { host.assets.list("library") }.getOrNull().orEmpty()
             .filter { it.endsWith(".musicxml") || it.endsWith(".xml") }
             .sorted()
@@ -49,12 +48,10 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                     importScore(text, "lib-${fn.substringBeforeLast('.')}", fn.substringBeforeLast('.'))
                 }.getOrNull()?.let { add(it) }
             }
-        // User-imported scores (up to 200!)
         importedDir().listFiles()?.filter { it.extension == "xml" }?.sortedByDescending { it.lastModified() }
             ?.take(200)?.forEach { file ->
                 runCatching { importScore(file.readText(), file.nameWithoutExtension) }.getOrNull()?.let { add(it) }
             }
-        // Classic public-domain starter exercises
         add(score("Ode", "欢乐颂", asset("ode_to_joy.csv")))
         val drills = asset("kreutzer.csv")
         listOf("分弓", "连弓", "混合节奏", "长音与揉弦").forEachIndexed { i, title ->
@@ -62,11 +59,13 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         }
     }.toMutableList()
 
-    private var tune = prefs.getInt("mode", 0)
+    // Core persisted preferences
+    private var tune = prefs.getInt("mode", -1) // default full chromatic!
+    private var showSolfege = prefs.getBoolean("show_solfege", false)
     private var rehearsal = prefs.getBoolean("rehearsal", false)
     private var tolerance = prefs.getInt("tolerance", 10)
     private var ref = prefs.getInt("ref", 442)
-    private var page = 0 // 0=调音, 1=节拍, 2=练琴, 3=日历
+    private var page = 0 // 0=调音, 1=节拍, 2=音阶, 3=练琴, 4=日历
     private var bpm = prefs.getInt("bpm", 96)
     private var beats = prefs.getInt("beats", 4)
     private var choice = prefs.getInt("score", 0).coerceIn(scores.indices)
@@ -78,7 +77,17 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         get() = prefs.getString("omr_server_url", "") ?: ""
         set(v) { prefs.edit().putString("omr_server_url", v.trim()).apply() }
 
+    // Scale companion state
+    private var scalePattern = Scales.Pattern.entries.getOrElse(prefs.getInt("scale_pat", 0)) { Scales.Pattern.MAJOR }
+    private var scaleKeyIdx = prefs.getInt("scale_key", 0)
+    private var scaleOctaves = prefs.getInt("scale_oct", 1).coerceIn(1, 2)
+    private var scaleBpm = prefs.getInt("scale_bpm", 60).coerceIn(36, 160)
+    private var scaleMode = 0 // 0=idle, 1=playAlong, 2=drone
+    private val scalePool get() = if (scalePattern == Scales.Pattern.MINOR_MELODIC || scalePattern == Scales.Pattern.MINOR_NATURAL) Scales.minorKeys else Scales.majorKeys
+    private val currentScaleKey get() = scalePool[scaleKeyIdx.coerceIn(scalePool.indices)]
+
     private var live = false
+    private var tunerPaused = false
     private var metro = false
     private var running = false
     private var recording = false
@@ -90,6 +99,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     private var token = 0
     private var repeatToken = 0
     private var requesting = false
+    private var askedInitialMic = false
     private var afterPermission: (() -> Unit)? = null
     private var pendingCameraUri: Uri? = null
 
@@ -111,11 +121,10 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     private var taps = mutableListOf<Long>()
     private var guideIndex = -1
 
-    // Calendar state
     private var calMonth: YearMonth = YearMonth.now()
     private var calSelected: LocalDate = LocalDate.now()
 
-    private val titles = listOf("调音", "节拍", "练琴", "日历")
+    private val titles = listOf("调音", "节拍", "音阶", "练琴", "日历")
     private val maxWidth get() = min(540, (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt())
     private val contentWidth get() = maxWidth - 28
 
@@ -127,12 +136,18 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
 
     private fun message(value: String) = Toast.makeText(host, value, Toast.LENGTH_SHORT).show()
     private fun saveInt(key: String, value: Int) { prefs.edit().putInt(key, value).apply() }
-    private fun awake() { keepScreenOn = live || metro || recording || playing }
+    private fun awake() { keepScreenOn = live || metro || recording || playing || scaleMode != 0 }
 
     fun resume() {
         active = true
         if (requesting) return
-        if (page == 0) live = input.hasPermission() && prefs.getBoolean("listen", true)
+        if (page == 0 && !tunerPaused) {
+            if (input.hasPermission()) live = true
+            else if (!askedInitialMic) {
+                askedInitialMic = true
+                requireMic { live = true; show() }
+            }
+        }
         show()
         afterPermission?.let { afterPermission = null; it() }
     }
@@ -158,6 +173,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         metro = false
         playing = false
         pausedRec = false
+        scaleMode = 0
         awake()
     }
 
@@ -173,7 +189,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         if (!input.hasPermission()) {
             afterPermission = null
             AlertDialog.Builder(host).setTitle("需要麦克风权限")
-                .setMessage("调音、跟谱和录音需要使用麦克风。您也可以直接看谱、使用节拍器和日历。")
+                .setMessage("调音、音阶测准和录音跟谱需要使用麦克风。您也可以直接看谱、听音阶示范与使用节拍器。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("打开设置") { _, _ ->
                     host.startActivity(
@@ -200,7 +216,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     }
 
     private fun extraSettingsDialog() {
-        val items = arrayOf("配置电脑 AI 识谱服务 (homr)", "开源许可与版本信息 (v2.0.0)")
+        val items = arrayOf("配置电脑 AI 识谱服务 (homr)", "开源许可与版本信息 (v2.1.0)")
         AlertDialog.Builder(host).setTitle("弦音设置").setItems(items) { _, i ->
             if (i == 0) configureOmrServer() else showLicenses()
         }.show()
@@ -208,7 +224,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
 
     private fun configureOmrServer() {
         val box = host.stack().apply { pad(18, 10) }
-        box.put(host.label("输入电脑端「手机 AI 识谱服务」显示的局域网地址（例如 http://192.168.1.39:8766）。留空则使用本机离线识谱。", 14, Muted))
+        box.put(host.label("输入电脑端「手机识谱」显示的局域网地址（例如 http://192.168.1.39:8766）。留空则使用本机离线识谱。", 14, Muted))
         val edit = EditText(host).apply {
             hint = "http://192.168.x.x:8766"
             setText(omrServerUrl)
@@ -225,12 +241,12 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     }
 
     private fun showLicenses() {
-        val names = arrayOf("TarsosDSP 2.6.0 · GPL v3", "Bravura 乐谱字体 · SIL OFL", "近场抗干扰与开源 OMR 说明")
-        AlertDialog.Builder(host).setTitle("弦音 2.0.0").setItems(names) { _, i ->
+        val names = arrayOf("TarsosDSP 2.6.0 · GPL v3", "Bravura 乐谱字体 · SIL OFL", "弦音 2.1.0 功能说明")
+        AlertDialog.Builder(host).setTitle("弦音 2.1.0").setItems(names) { _, i ->
             val txt = when (i) {
                 0 -> "Joren Six · github.com/JorenSix/TarsosDSP\n" + asset("TarsosDSP-LICENSE.txt")
                 1 -> asset("Bravura-LICENSE.txt")
-                else -> "排练抗干扰引擎采用 4 阶 185Hz Butterworth 高通滤波、近场高频预加重、4096 点谐波梳状显著性与 3 帧 Track-Lock 状态机。\n\n支持本机离线图像/PDF 识谱，并可连接电脑端开源 homr (MIT) 引擎获得高精度 AI 识谱。"
+                else -> "弦音 2.1.0：打开即自动拾音大字变绿调音盘（音名/唱名一键切换）、12 大调与 7 小调温暖弦乐领奏/Drone 音阶陪练、排练抗干扰近场引擎、全格式乐谱导入、音高实时跟谱、暂停续录与月历打卡。"
             }
             AlertDialog.Builder(host).setTitle(names[i]).setMessage(txt).setPositiveButton("关闭", null).show()
         }.show()
@@ -239,24 +255,26 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     private fun tabs() {
         val bar = host.stack(true).apply {
             setBackgroundColor(White)
-            pad(10, 7)
+            pad(8, 7)
         }
-        val icons = listOf("🎯 ", "⏱ ", "🎻 ", "📅 ")
         titles.forEachIndexed { i, label ->
             val on = i == page
             bar.cell(
                 host.action(
-                    icons[i] + label,
+                    label,
                     if (on) Navy else White,
                     if (on) White else Muted,
-                    15,
-                    radius = 12
+                    14,
+                    radius = 11
                 ) {
                     if (i != page && !recording && !saving) {
                         stopSound()
                         page = i
                         reviewMode = false
-                        if (page == 0) live = input.hasPermission() && prefs.getBoolean("listen", true)
+                        if (page == 0 && !tunerPaused) {
+                            if (input.hasPermission()) live = true
+                            else requireMic { live = true; show() }
+                        }
                         show()
                     } else if (recording) {
                         message("请先暂停或结束当前录音")
@@ -283,18 +301,24 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         val pageTitle = when (page) {
             0 -> "调音器"
             1 -> "节拍器"
-            2 -> "练琴与跟谱"
+            2 -> "音阶陪练"
+            3 -> "练琴与跟谱"
             else -> "练习日历"
         }
-        head.cell(host.label(pageTitle, 24, Ink, true).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+        head.cell(host.label(pageTitle, 23, Ink, true).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
         if (page == 0) {
-            head.put(host.action("±$tolerance¢", White, Blue, 14, Stroke, 10) {
+            head.put(host.action(if (showSolfege) "唱名" else "音名", BlueSoft, Blue, 13, 0, 10) {
+                showSolfege = !showSolfege
+                prefs.edit().putBoolean("show_solfege", showSolfege).apply()
+                show()
+            }, w = 58)
+            head.put(host.action("±$tolerance¢", White, Blue, 13, Stroke, 10) {
                 tolerance = if (tolerance == 10) 5 else 10
                 saveInt("tolerance", tolerance)
                 show()
-            }, w = 72)
+            }, w = 62, start = 5)
         }
-        head.put(host.action("A4 $ref", White, Navy, 14, Stroke, 10) { settingsDialog() }, w = 84, start = 6)
+        head.put(host.action("A4 $ref", White, Navy, 13, Stroke, 10) { settingsDialog() }, w = 78, start = 5)
         put(head, w = maxWidth)
 
         scroll = ScrollView(host).apply { isVerticalScrollBarEnabled = false }
@@ -307,82 +331,85 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         when (page) {
             0 -> tunerPage()
             1 -> metronomePage()
-            2 -> practicePage()
+            2 -> scalePage()
+            3 -> practicePage()
             else -> calendarPage()
         }
         tabs()
         awake()
     }
 
-    // ==================== TAB 1: 大气专业调音器（致敬参考图） ====================
+    // ==================== TAB 1: 大气居中变绿、打开即自动拾音调音器 ====================
     private fun tunerPage() {
-        // Top quick bar: green BPM + play + wide tuning fork + anti-interference toggle
+        // Compact reference-inspired top quickbar: BPM + play + tiny tuning fork icon + anti-interference
         val quick = host.stack(true)
-        quick.cell(host.action("♩=$bpm", QuickGreen, White, 16, radius = 12) { pickSpeed(false) }, 1.15f)
-        quick.cell(host.action(if (metro) "⏸" else "▶", if (metro) Amber else QuickGreen, White, 18, radius = 12) {
+        quick.cell(host.action("♩=$bpm", QuickGreen, White, 15, radius = 11) { pickSpeed(false) }, 1.0f)
+        quick.cell(host.action(if (metro) "⏸" else "▶", if (metro) Amber else QuickGreen, White, 17, radius = 11) {
             toggleMetro(); show()
-        }, 0.72f)
+        }, 0.65f)
         val forkKey = if (tune > 0) tune else 69
         quick.cell(
             host.action(
-                if (playing) "⏹ 停止示范" else "⑂ ${name(forkKey)} (${solfege(forkKey)})",
+                if (playing) "⏹" else "⑂",
                 if (playing) BlueSoft else White,
                 if (playing) Blue else Ink,
-                15,
-                Stroke,
-                12
+                18, Stroke, 11
             ) {
                 if (playing) {
                     output.stop(); playing = false; show()
                 } else {
                     metro = false; playing = true; show()
-                    output.reference(hz(forkKey.toDouble(), ref)) { ok ->
+                    output.reference(hz(forkKey.toDouble(), ref)) {
                         playing = false; show()
-                        if (!ok) message("标准音播放失败")
                     }
                 }
             },
-            1.65f
+            0.7f
         )
-        body.put(quick)
-
-        // Hero Charcoal Precision Dial (takes center stage!)
-        dial = Dial(host)
-        input.calibration = ref
-        input.targetMode = tune
-        input.rehearsal = rehearsal
-        dial.reset(ref, tune, live, tolerance, rehearsal)
-        body.put(dial, h = (contentWidth * 1.18).toInt(), top = 10)
-
-        // Anti-interference rehearsal switch
-        body.put(
+        quick.cell(
             host.action(
-                if (rehearsal) "🛡 排练抗干扰：已开启（切低频 + 锁定近场琴音）" else "🛡 排练抗干扰：关闭（点击开启嘈杂环境过滤）",
+                if (rehearsal) "🛡 抗干扰开" else "🛡 抗干扰关",
                 if (rehearsal) Green else White,
                 if (rehearsal) White else Ink,
-                14,
-                if (rehearsal) 0 else Stroke,
-                12
+                14, if (rehearsal) 0 else Stroke, 11
             ) {
                 rehearsal = !rehearsal
                 prefs.edit().putBoolean("rehearsal", rehearsal).apply()
                 input.stopListening(); running = false; show()
             },
-            top = 10
+            1.4f
         )
+        body.put(quick)
 
-        // String / Chromatic selector
+        // Hero Charcoal Precision Dial — fills screen generously! Tap dial to pause/resume.
+        dial = Dial(host) {
+            if (live) {
+                tunerPaused = true
+                input.stopListening(); running = false; live = false
+                show()
+            } else {
+                tunerPaused = false
+                requireMic { live = true; show() }
+            }
+        }
+        input.calibration = ref
+        input.targetMode = tune
+        input.rehearsal = rehearsal
+        dial.reset(ref, tune, live, tolerance, rehearsal, showSolfege)
+        body.put(dial, h = (contentWidth * 1.30).toInt(), top = 10)
+
+        // Clean single-row string/range strip (default Chromatic full range — no Start/Stop clutter!)
         val row = host.stack(true)
-        val choices = listOf(0, 55, 62, 69, 76, -1)
+        val choices = listOf(-1, 0, 55, 62, 69, 76)
         for (i in choices) {
             val on = tune == i
             val txt = when (i) {
-                0 -> "自动"
                 -1 -> "全音域"
-                55 -> "G\nSol"
-                62 -> "D\nRe"
-                69 -> "A\nLa"
-                else -> "E\nMi"
+                0 -> "空弦"
+                55 -> if (showSolfege) "Sol" else "G"
+                62 -> if (showSolfege) "Re" else "D"
+                69 -> if (showSolfege) "La" else "A"
+                else -> if (showSolfege) "Mi" else "E"
             }
             row.cell(
                 host.action(txt, if (on) Navy else White, if (on) White else Ink, 14, if (on) 0 else Stroke, 11) {
@@ -391,24 +418,13 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                     saveInt("mode", i)
                     show()
                 },
-                weight = if (i == -1) 1.45f else if (i == 0) 1.15f else 0.95f,
+                weight = if (i == -1) 1.4f else if (i == 0) 1.1f else 0.9f,
                 gap = 5
             )
         }
         body.put(row, top = 10)
 
-        footer.put(
-            host.action(if (live) "⏹ 停止调音" else "🎙 开始调音", if (live) Red else Green, White, 17, radius = 14) {
-                if (live) {
-                    input.stopListening(); running = false; live = false
-                    prefs.edit().putBoolean("listen", false).apply(); show()
-                } else requireMic {
-                    prefs.edit().putBoolean("listen", true).apply(); live = true; show()
-                }
-            },
-            h = 52
-        )
-
+        // Auto-start listening immediately when mic permission is granted
         if (live && !running) {
             running = true
             input.start(ref, bpm, false, {}, { if (!playing) dial.feed(it) }, {}, {
@@ -417,7 +433,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         }
     }
 
-    // ==================== TAB 2: 节拍器与四弦音叉 ====================
+    // ==================== TAB 2: 节拍器 ====================
     private fun changeTempo(n: Int) {
         bpm = n.coerceIn(30, 240)
         saveInt("bpm", bpm)
@@ -508,27 +524,141 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             } else message("请按心中节奏连续点按")
         }, h = 54, top = 12)
 
-        // Four string quick forks
-        val forkCard = host.stack().apply { background = host.panel(White, 16, Stroke); pad(12, 12) }
-        forkCard.put(host.label("小提琴四弦标准音叉 (A4 = ${ref}Hz)", 14, Muted, true))
-        val forkRow = host.stack(true)
-        for (k in strings) {
-            forkRow.cell(
-                host.action("${name(k)}\n${solfege(k)}", CardSoft, Ink, 14, Stroke, 10) {
-                    metro = false; playing = true; show()
-                    output.reference(hz(k.toDouble(), ref)) { playing = false; show() }
-                }
-            )
-        }
-        forkCard.put(forkRow, top = 10)
-        body.put(forkCard, top = 12)
-
         footer.put(
             host.action(if (metro) "⏸ 暂停打拍" else "▶ 开始打拍", if (metro) Amber else Green, White, 17, radius = 14) {
                 toggleMetro(); show()
             },
             h = 52
         )
+    }
+
+    // ==================== TAB 3: 音阶与基本功发声陪练（全新！） ====================
+    private fun scalePage() {
+        val spec = currentScaleKey
+        val sc = Scales.buildScore(spec, scalePattern, scaleOctaves, scaleBpm)
+
+        // Key + Pattern selector card
+        val topCard = host.stack().apply { background = host.panel(White, 16, Stroke); pad(12, 12) }
+        val headRow = host.stack(true)
+        headRow.cell(host.action("🎼 ${spec.label}  ▾", BlueSoft, Blue, 16, 0, 11) {
+            stopSound()
+            val pool = scalePool
+            AlertDialog.Builder(host).setTitle("选择调性").setItems(pool.map { it.label }.toTypedArray()) { _, idx ->
+                scaleKeyIdx = idx
+                saveInt("scale_key", idx)
+                show()
+            }.show()
+        }, 1.1f)
+        headRow.cell(host.action("${scalePattern.label}  ▾", CardSoft, Ink, 15, Stroke, 11) {
+            stopSound()
+            val pats = Scales.Pattern.entries
+            AlertDialog.Builder(host).setTitle("音阶类型").setItems(pats.map { it.label }.toTypedArray()) { _, idx ->
+                scalePattern = pats[idx]
+                saveInt("scale_pat", idx)
+                scaleKeyIdx = scaleKeyIdx.coerceIn(scalePool.indices)
+                show()
+            }.show()
+        }, 1.2f)
+        topCard.put(headRow)
+
+        val optRow = host.stack(true)
+        optRow.cell(host.action("${scaleOctaves} 个八度", White, Navy, 14, Stroke, 10) {
+            stopSound()
+            scaleOctaves = if (scaleOctaves == 1) 2 else 1
+            saveInt("scale_oct", scaleOctaves)
+            show()
+        })
+        optRow.cell(host.action("$scaleBpm BPM", White, Blue, 14, Stroke, 10) {
+            stopSound()
+            val p = NumberPicker(host).apply { minValue = 36; maxValue = 160; value = scaleBpm; wrapSelectorWheel = false }
+            AlertDialog.Builder(host).setTitle("音阶陪练速度 (BPM)").setView(p)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确定") { _, _ ->
+                    p.clearFocus(); scaleBpm = p.value; saveInt("scale_bpm", scaleBpm); show()
+                }.show()
+        })
+        topCard.put(optRow, top = 8)
+        topCard.put(host.label(spec.tip, 13, Muted).apply { gravity = Gravity.START }, top = 8)
+        body.put(topCard)
+
+        // Compact scale staff (tap any note to hear warm reference tone!)
+        val paper = host.stack().apply { background = host.panel(White, 16, Stroke); pad(6, 8) }
+        val maxBar = max(sc.widths.size, sc.notes.last().bar)
+        for (bar in 1..maxBar) {
+            val staff = Staff(host, sc, bar, font) { idx ->
+                val n = sc.notes[idx]
+                output.reference(hz(n.key.toDouble(), ref)) {}
+                message("${name(n.key)} (${solfege(n.key)})")
+            }
+            rowViews.add(staff)
+            paper.put(staff, h = ((contentWidth - 12) * 0.36).roundToInt())
+        }
+        body.put(paper, top = 10)
+
+        status = host.label(
+            when (scaleMode) {
+                1 -> "🔊 正在领奏跟拉 · 戴耳机跟着声音拉"
+                2 -> "🎻 持续主音 Drone (${name(spec.droneMidi)}) 伴奏中"
+                else -> "点击音符可单音试听 · 选下方模式设备发声陪练"
+            },
+            13, Muted, true
+        )
+        footer.put(status)
+
+        val actRow = host.stack(true)
+        actRow.cell(
+            host.action(
+                if (scaleMode == 1) "⏹ 停止领奏" else "🔊 领奏跟拉",
+                if (scaleMode == 1) Red else Green,
+                White, 15, radius = 12
+            ) {
+                if (scaleMode == 1) {
+                    stopSound(); show()
+                } else {
+                    stopSound()
+                    scaleMode = 1
+                    awake()
+                    val here = token
+                    output.playScaleGuide(sc, scaleBpm, ref, true, { noteIdx, countLeft ->
+                        if (here != token || closed) return@playScaleGuide
+                        if (countLeft > 0) status.text = "预备拍 $countLeft…"
+                        else if (noteIdx in sc.notes.indices) {
+                            val n = sc.notes[noteIdx]
+                            status.text = "🔊 领奏：${name(n.key)} (${solfege(n.key)}) · ${noteIdx + 1}/${sc.notes.size}"
+                            focusNote(noteIdx)
+                        }
+                    }, {
+                        if (here == token && !closed) {
+                            scaleMode = 0; awake(); focusNote(-1); show()
+                            message("音阶领奏完成！")
+                        }
+                    })
+                    show()
+                }
+            },
+            1.15f, h = 50
+        )
+        actRow.cell(
+            host.action(
+                if (scaleMode == 2) "⏹ 停主音" else "🎻 主音 Drone",
+                if (scaleMode == 2) Red else Blue,
+                White, 15, radius = 12
+            ) {
+                if (scaleMode == 2) {
+                    stopSound(); show()
+                } else {
+                    stopSound()
+                    scaleMode = 2
+                    awake()
+                    output.drone(hz(spec.droneMidi.toDouble(), ref)) {
+                        scaleMode = 0; show()
+                    }
+                    show()
+                }
+            },
+            1.05f, h = 50
+        )
+        footer.put(actRow, top = 6)
     }
 
     // ==================== 全格式乐谱导入 (拍照 / 相册 / PDF / MusicXML / MXL) ====================
@@ -664,16 +794,10 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     fun receivedCameraPhoto(data: Intent?) {
         val uri = pendingCameraUri
         pendingCameraUri = null
-        if (uri != null) {
-            receivedImage(uri)
-            return
-        }
+        if (uri != null) { receivedImage(uri); return }
         @Suppress("DEPRECATION")
         val thumb = data?.extras?.get("data") as? Bitmap
-        if (thumb == null) {
-            message("未获取到照片，请重试")
-            return
-        }
+        if (thumb == null) { message("未获取到照片，请重试"); return }
         message("正在识别拍摄的乐谱…")
         io.execute {
             val parsed = runCatching {
@@ -708,14 +832,11 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     private fun onScoreImported(res: Result<Score>, engineTag: String) {
         if (closed) return
         val item = res.getOrNull()
-        if (item == null) {
-            message("导入失败：${res.exceptionOrNull()?.message ?: "请检查乐谱文件"}")
-            return
-        }
+        if (item == null) { message("导入失败：${res.exceptionOrNull()?.message ?: "请检查乐谱文件"}"); return }
         scores.add(0, item)
         if (recording || saving) return
         stopSound()
-        page = 2
+        page = 3
         drill = null
         choice = 0
         saveInt("score", 0)
@@ -727,7 +848,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         message("已通过 $engineTag 导入「${item.title}」(${item.notes.size} 音)")
     }
 
-    // ==================== TAB 3: 练琴、实时跟谱、暂停续录与灾难段复盘 ====================
+    // ==================== TAB 4: 练琴与实时跟谱 ====================
     private fun loop(p: Passage) {
         val saved = take ?: return
         val here = token
@@ -736,7 +857,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         awake()
         startStop?.text = "⏹ 停止循环"
         focusNote(p.index)
-        status.text = "循环回听灾难段 · 第 ${song.number(p.index)}–${song.number(p.last)} 小节（平均偏 ${p.avgAbsCents}¢）"
+        status.text = "循环灾难段 · 第 ${song.number(p.index)}–${song.number(p.last)} 小节（平均偏 ${p.avgAbsCents}¢）"
         output.replay(saved.samples, p.from, p.to) { ok ->
             if (!ok) playEnded()
             else postDelayed({ if (playing && active && here == token && repeatToken == seq) loop(p) }, 450)
@@ -777,25 +898,19 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         val here = token
         val selected = song
 
-        // Piece selector card
         body.put(
             host.action("🎼 ${selected.title}   ▾", White, Navy, 18, Stroke, 14) {
                 if (!recording && !saving) {
                     AlertDialog.Builder(host).setTitle("选择曲目（共 ${scores.size} 首）")
                         .setItems(scores.map { "${it.title}  (${it.notes.size} 音)" }.toTypedArray()) { _, index ->
                             stopSound()
-                            drill = null
-                            choice = index
-                            saveInt("score", choice)
+                            drill = null; choice = index; saveInt("score", choice)
                             speed = prefs.getInt(song.id, song.tempo)
-                            take = null
-                            report = null
-                            reviewMode = false
-                            show()
+                            take = null; report = null; reviewMode = false; show()
                         }.show()
                 }
             },
-            h = 52
+            h = 50
         )
 
         if (drill != null) {
@@ -818,32 +933,24 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                             stopSound()
                             File(importedDir(), selected.id + ".xml").delete()
                             io.execute { TakeStore(host, selected).delete() }
-                            scores.removeAt(choice)
-                            choice = 0
-                            saveInt("score", 0)
-                            take = null; report = null; speed = prefs.getInt(song.id, song.tempo)
-                            show()
+                            scores.removeAt(choice); choice = 0; saveInt("score", 0)
+                            take = null; report = null; speed = prefs.getInt(song.id, song.tempo); show()
                         }.show()
                 }, 0.7f)
             }
             body.put(manage, top = 8)
         }
 
-        // Practice switches (BPM / Metronome / Anti-interference)
         if (!reviewMode) {
             val controls = host.stack(true)
             controls.cell(host.action("$speed BPM", White, Blue, 14, Stroke, 11) { pickSpeed(true) }, 0.95f)
             controls.cell(
                 host.action(
                     if (clickEnabled) "节拍：开" else "节拍：关",
-                    if (clickEnabled) Navy else White,
-                    if (clickEnabled) White else Ink,
-                    14, Stroke, 11
+                    if (clickEnabled) Navy else White, if (clickEnabled) White else Ink, 14, Stroke, 11
                 ) {
                     if (!recording && !saving) {
-                        clickEnabled = !clickEnabled
-                        prefs.edit().putBoolean("guide", clickEnabled).apply()
-                        show()
+                        clickEnabled = !clickEnabled; prefs.edit().putBoolean("guide", clickEnabled).apply(); show()
                     }
                 },
                 1f
@@ -851,14 +958,10 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             controls.cell(
                 host.action(
                     if (rehearsal) "🛡 抗干扰开" else "🛡 抗干扰关",
-                    if (rehearsal) Green else White,
-                    if (rehearsal) White else Ink,
-                    14, Stroke, 11
+                    if (rehearsal) Green else White, if (rehearsal) White else Ink, 14, Stroke, 11
                 ) {
                     if (!recording && !saving) {
-                        rehearsal = !rehearsal
-                        prefs.edit().putBoolean("rehearsal", rehearsal).apply()
-                        show()
+                        rehearsal = !rehearsal; prefs.edit().putBoolean("rehearsal", rehearsal).apply(); show()
                     }
                 },
                 1.15f
@@ -866,18 +969,14 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             body.put(controls, top = 8)
         }
 
-        // Review KPI cards & Most Disastrous Passage Card
         if (reviewMode && report != null) {
             val result = report!!
             val grade = rating(selected, result)
             val kpiRow = host.stack(true)
-            fun kpiCard(title: String, value: String, color: Int): LinearLayout {
-                return host.stack().apply {
-                    background = host.panel(White, 14, Stroke)
-                    pad(8, 10)
-                    put(host.label(title, 12, Muted, true))
-                    put(host.label(value, 22, color, true), top = 2)
-                }
+            fun kpiCard(title: String, value: String, color: Int): LinearLayout = host.stack().apply {
+                background = host.panel(White, 14, Stroke); pad(8, 10)
+                put(host.label(title, 12, Muted, true))
+                put(host.label(value, 22, color, true), top = 2)
             }
             val scoreColor = when {
                 grade.intonation == null -> Muted
@@ -892,19 +991,10 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
 
             trouble(selected, result, take!!.samples.size)?.let { p ->
                 val dCard = host.stack().apply {
-                    background = host.panel(RedSoft, 16, Color.rgb(246, 201, 195))
-                    pad(12, 12)
+                    background = host.panel(RedSoft, 16, Color.rgb(246, 201, 195)); pad(12, 12)
                 }
-                dCard.put(
-                    host.label(
-                        "🔥 最需改进乐段：第 ${selected.number(p.index)}–${selected.number(p.last)} 小节",
-                        15, Red, true
-                    )
-                )
-                dCard.put(
-                    host.label("平均偏差 ${p.avgAbsCents}¢ · ${p.badCount}/${p.totalCount} 个音超出 ±10¢", 13, Muted),
-                    top = 3
-                )
+                dCard.put(host.label("🔥 最需改进乐段：第 ${selected.number(p.index)}–${selected.number(p.last)} 小节", 15, Red, true))
+                dCard.put(host.label("平均偏差 ${p.avgAbsCents}¢ · ${p.badCount}/${p.totalCount} 个音超出 ±10¢", 13, Muted), top = 3)
                 val dBtns = host.stack(true)
                 dBtns.cell(host.action("🔁 循环重播此段", Red, White, 14, radius = 11) {
                     if (playing) { output.stop(); playEnded() } else loop(p)
@@ -920,10 +1010,8 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             }
         }
 
-        // Staff sheet panel
-        val paper = host.stack().apply { background = host.panel(White, 18, Stroke); pad(6, 10) }
+        val paper = host.stack().apply { background = host.panel(White, 16, Stroke); pad(6, 8) }
         val step = if (selected.id == "Ode") 2 else 1
-        if (selected.id == "D") paper.put(host.label("第一小节不揉弦，第二小节自然揉弦", 14, Muted))
         val maxBar = max(selected.widths.size, selected.notes.last().bar)
         for (bar in 1..maxBar step step) {
             val staff = Staff(host, selected, bar, font) { idx ->
@@ -936,7 +1024,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             }
             if (reviewMode) staff.report = report
             rowViews.add(staff)
-            val ratio = if (selected.widths.isNotEmpty()) 0.43 else if (reviewMode) 0.34 else 0.25
+            val ratio = if (selected.widths.isNotEmpty()) 0.39 else if (reviewMode) 0.32 else 0.24
             paper.put(staff, h = ((contentWidth - 12) * ratio).roundToInt())
         }
         body.put(paper, top = 10)
@@ -947,17 +1035,15 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                 AlertDialog.Builder(host).setTitle("删除这段录音及复盘？")
                     .setNegativeButton("取消", null).setPositiveButton("删除") { _, _ ->
                         stopSound(); reviewMode = false; report = null; take = null
-                        io.execute { TakeStore(host, selected).delete() }
-                        show()
+                        io.execute { TakeStore(host, selected).delete() }; show()
                     }.show()
             }, top = 8)
         }
 
-        // Footer status + complete recording/review controls
         val statusRow = host.stack(true)
-        status = host.label("", 14, Muted, true)
+        status = host.label("", 13, Muted, true)
         statusRow.cell(status, 1.8f)
-        livePitchBadge = host.label("", 14, Green, true).apply { visibility = GONE }
+        livePitchBadge = host.label("", 13, Green, true).apply { visibility = GONE }
         statusRow.cell(livePitchBadge!!, 1f)
         footer.put(statusRow)
 
@@ -976,27 +1062,27 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         } else {
             status.text = when {
                 saving -> "正在复盘分析…"
-                clickEnabled -> "预备四拍 · 实时音高跟谱 · 建议戴耳机"
+                clickEnabled -> "预备四拍 · 实时音高跟谱"
                 else -> "自由速度音高实时跟谱 · 随时可暂停或完成"
             }
             val row = host.stack(true)
-            val previous = host.action("上次复盘", White, Navy, 15, Stroke, 12) {
+            val previous = host.action("上次复盘", White, Navy, 14, Stroke, 12) {
                 if (take != null && !recording && !saving) { reviewMode = true; show() }
             }
             previous.visibility = if (take != null && !saving) VISIBLE else GONE
             row.cell(previous, 0.9f)
 
-            pauseBtn = host.action("⏸ 暂停", AmberSoft, Amber, 15, radius = 12) { togglePauseTake() }.apply { visibility = GONE }
+            pauseBtn = host.action("⏸ 暂停", AmberSoft, Amber, 14, radius = 12) { togglePauseTake() }.apply { visibility = GONE }
             row.cell(pauseBtn!!, 0.95f)
 
-            discardBtn = host.action("↺ 重录", RedSoft, Red, 15, radius = 12) { discardTake() }.apply { visibility = GONE }
+            discardBtn = host.action("↺ 重录", RedSoft, Red, 14, radius = 12) { discardTake() }.apply { visibility = GONE }
             row.cell(discardBtn!!, 0.85f)
 
-            startStop = host.action("● 开始录音", Green, White, 16, radius = 12) {
+            startStop = host.action("● 开始录音", Green, White, 15, radius = 12) {
                 if (recording) finishTake()
                 else if (!saving) requireMic { beginTake() }
             }
-            row.cell(startStop!!, 1.25f, h = 50)
+            row.cell(startStop!!, 1.25f, h = 48)
             footer.put(row, top = 6)
 
             if (take == null && !saving && drill == null) {
@@ -1008,9 +1094,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                     post {
                         if (here == token && !recording && !saving && !closed) {
                             start.isEnabled = true
-                            if (saved != null) {
-                                take = saved; report = result; previous.visibility = VISIBLE
-                            }
+                            if (saved != null) { take = saved; report = result; previous.visibility = VISIBLE }
                         }
                     }
                 }
@@ -1024,7 +1108,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         rowViews.forEach { row ->
             row.selected = i
             row.invalidate()
-            if (row.contains(i) && recording) {
+            if (row.contains(i) && (recording || scaleMode == 1)) {
                 val top = (row.parent as View).top + row.top
                 if (top < scroll.scrollY || top + row.height > scroll.scrollY + scroll.height) {
                     scroll.smoothScrollTo(0, (top - host.dp(24)).coerceAtLeast(0))
@@ -1091,17 +1175,15 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             val sec = max(0.0, f.sample.toDouble() / RATE)
             val s = sec.toInt()
             val duration = "%02d:%02d".format(s / 60, s % 60)
-            if (clickEnabled && sec * speed / 60.0 < 4.0) {
-                status.text = "预备拍 ${ceil(4.0 - sec * speed / 60.0).toInt()}"
-            } else {
-                status.text = "录音中 $duration"
-            }
+            status.text = if (clickEnabled && sec * speed / 60.0 < 4.0) {
+                "预备拍 ${ceil(4.0 - sec * speed / 60.0).toInt()}"
+            } else "录音中 $duration"
 
             if (f.freq > 0 && !f.noisy) {
                 val m = midi(f.freq, ref)
                 val k = m.roundToInt()
                 val c = ((m - k) * 100).roundToInt()
-                livePitchBadge?.text = "${name(k)} ${solfege(k)} ${if (c >= 0) "+" else ""}${c}¢"
+                livePitchBadge?.text = "${if (showSolfege) solfege(k) else name(k)} ${if (c >= 0) "+" else ""}${c}¢"
                 livePitchBadge?.setTextColor(if (abs(c) <= 10) Green else if (c > 0) Red else Blue)
             } else if (f.noisy) {
                 livePitchBadge?.text = "NOISY"
@@ -1113,10 +1195,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         }, { saved ->
             if (closed || (startStop !== button && !saving)) return@start
             output.stop()
-            recording = false
-            pausedRec = false
-            saving = true
-            awake()
+            recording = false; pausedRec = false; saving = true; awake()
             val offset = if (clickEnabled) (4.0 * 60 / saved.bpm * RATE).toInt() - RATE / 8 else 0
             val analysis = saved.frames.map { if (it.sample < offset) it.copy(freq = 0.0) else it }
             val data = saved.copy(frames = analysis)
@@ -1130,13 +1209,9 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                         if (valid) {
                             val grade = rating(selected, result)
                             recordPracticeSession(selected, data.samples.size / RATE, grade.intonation, grade.rhythm)
-                            take = data
-                            report = result
-                            reviewMode = true
+                            take = data; report = result; reviewMode = true
                             if (!written) message("保存失败，本次仅供临时回听")
-                        } else {
-                            message("未检测到足够清晰的小提琴声，保留上次录音")
-                        }
+                        } else message("未检测到足够清晰的小提琴声，保留上次录音")
                         show()
                     }
                 }
@@ -1152,9 +1227,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         pausedRec = !pausedRec
         input.setPause(pausedRec)
         if (pausedRec) {
-            output.stop()
-            pauseBtn?.text = "▶ 继续"
-            status.text = "已暂停 · 可继续拉琴、放弃或完成复盘"
+            output.stop(); pauseBtn?.text = "▶ 继续"; status.text = "已暂停 · 可继续、放弃或完成复盘"
         } else {
             pauseBtn?.text = "⏸ 暂停"
             if (clickEnabled) output.click(speed, if (song.pulseCount == 4) 4 else 1, {}, {})
@@ -1164,30 +1237,19 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
 
     private fun discardTake() {
         if (!recording) return
-        output.stop()
-        input.cancelRecording()
-        recording = false
-        pausedRec = false
-        saving = false
-        awake()
-        message("已放弃本次录音")
-        show()
+        output.stop(); input.cancelRecording()
+        recording = false; pausedRec = false; saving = false; awake()
+        message("已放弃本次录音"); show()
     }
 
     private fun finishTake() {
-        output.stop()
-        input.stopListening()
-        recording = false
-        pausedRec = false
-        saving = true
+        output.stop(); input.stopListening()
+        recording = false; pausedRec = false; saving = true
         status.text = "正在复盘分析…"
-        startStop?.isEnabled = false
-        pauseBtn?.isEnabled = false
-        discardBtn?.isEnabled = false
-        awake()
+        startStop?.isEnabled = false; pauseBtn?.isEnabled = false; discardBtn?.isEnabled = false; awake()
     }
 
-    // ==================== TAB 4: 现代月历练习日历 ====================
+    // ==================== TAB 5: 现代月历练习日历 ====================
     private fun recordPracticeSession(selected: Score, seconds: Int, scoreVal: Int?, rhythmVal: Int?) {
         val today = LocalDate.now().toString()
         val key = "day-$today"
@@ -1196,43 +1258,29 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         val rhythmStr = rhythmVal?.let { " · 节奏 $it%" } ?: ""
         val entry = "${LocalTime.now().toString().take(5)}  $title · ${seconds}秒$scoreStr$rhythmStr"
         val updated = ((prefs.getString(key, "").orEmpty() + "\n" + entry).trim()).takeLast(4000)
-        val prevSec = prefs.getInt("sec-$today", 0)
-        val prevCnt = prefs.getInt("cnt-$today", 0)
         val edit = prefs.edit()
             .putString(key, updated)
-            .putInt("sec-$today", prevSec + seconds)
-            .putInt("cnt-$today", prevCnt + 1)
+            .putInt("sec-$today", prefs.getInt("sec-$today", 0) + seconds)
+            .putInt("cnt-$today", prefs.getInt("cnt-$today", 0) + 1)
         if (scoreVal != null) {
-            val prevScoreSum = prefs.getInt("scsum-$today", 0)
-            val prevScoreCnt = prefs.getInt("sccnt-$today", 0)
-            edit.putInt("scsum-$today", prevScoreSum + scoreVal).putInt("sccnt-$today", prevScoreCnt + 1)
+            edit.putInt("scsum-$today", prefs.getInt("scsum-$today", 0) + scoreVal)
+                .putInt("sccnt-$today", prefs.getInt("sccnt-$today", 0) + 1)
         }
         edit.apply()
     }
 
     private fun calendarPage() {
-        // Compute monthly stats & per-day counts
         val counts = mutableMapOf<LocalDate, Int>()
-        var monthDays = 0
-        var monthSec = 0
-        var scoreSum = 0
-        var scoreCnt = 0
+        var monthDays = 0; var monthSec = 0; var scoreSum = 0; var scoreCnt = 0
         for (d in 1..calMonth.lengthOfMonth()) {
-            val dt = calMonth.atDay(d)
-            val ds = dt.toString()
-            val cnt = prefs.getInt("cnt-$ds", 0)
-            val hasLegacy = !prefs.getString("day-$ds", "").isNullOrBlank()
-            val eff = max(cnt, if (hasLegacy) 1 else 0)
-            if (eff > 0) {
-                counts[dt] = eff
-                monthDays++
-            }
+            val dt = calMonth.atDay(d); val ds = dt.toString()
+            val eff = max(prefs.getInt("cnt-$ds", 0), if (!prefs.getString("day-$ds", "").isNullOrBlank()) 1 else 0)
+            if (eff > 0) { counts[dt] = eff; monthDays++ }
             monthSec += prefs.getInt("sec-$ds", 0)
             scoreSum += prefs.getInt("scsum-$ds", 0)
             scoreCnt += prefs.getInt("sccnt-$ds", 0)
         }
 
-        // Top 3 KPI summary cards
         val statsRow = host.stack(true)
         fun statCard(label: String, value: String, color: Int) = host.stack().apply {
             background = host.panel(White, 14, Stroke); pad(8, 10)
@@ -1244,7 +1292,6 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         statsRow.cell(statCard("平均音准", if (scoreCnt > 0) "${scoreSum / scoreCnt}分" else "—", Navy))
         body.put(statsRow)
 
-        // Calendar grid card
         val calCard = host.stack().apply { background = host.panel(White, 18, Stroke); pad(12, 12) }
         val nav = host.stack(true)
         nav.put(host.action("‹ 上月", CardSoft, Ink, 14, Stroke, 10) { calMonth = calMonth.minusMonths(1); show() }, w = 72)
@@ -1252,32 +1299,20 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         nav.put(host.action("下月 ›", CardSoft, Ink, 14, Stroke, 10) { calMonth = calMonth.plusMonths(1); show() }, w = 72)
         calCard.put(nav)
 
-        val grid = MonthCalendarView(host) { date ->
-            calSelected = date
-            show()
-        }.apply { bind(calMonth, calSelected, counts) }
-        calCard.put(grid, h = 276, top = 8)
+        val grid = MonthCalendarView(host) { date -> calSelected = date; show() }
+            .apply { bind(calMonth, calSelected, counts) }
+        calCard.put(grid, h = 270, top = 8)
         body.put(calCard, top = 12)
 
-        // Selected day details + note card
         val dayKey = calSelected.toString()
         val detailCard = host.stack().apply { background = host.panel(White, 18, Stroke); pad(14, 14) }
         val headRow = host.stack(true)
-        headRow.cell(
-            host.label(
-                "$dayKey${if (calSelected == LocalDate.now()) "（今天）" else ""} 练习记录",
-                16, Ink, true
-            ).apply { gravity = Gravity.START }
-        )
+        headRow.cell(host.label("$dayKey${if (calSelected == LocalDate.now()) "（今天）" else ""} 练习记录", 16, Ink, true).apply { gravity = Gravity.START })
         headRow.put(host.action("清空当天", RedSoft, Red, 13, radius = 9) {
             AlertDialog.Builder(host).setMessage("清空 $dayKey 的练习记录和笔记？")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("清空") { _, _ ->
-                    prefs.edit()
-                        .remove("day-$dayKey").remove("day-$dayKey-note")
-                        .remove("sec-$dayKey").remove("cnt-$dayKey")
-                        .remove("scsum-$dayKey").remove("sccnt-$dayKey")
-                        .apply()
+                .setNegativeButton("取消", null).setPositiveButton("清空") { _, _ ->
+                    prefs.edit().remove("day-$dayKey").remove("day-$dayKey-note")
+                        .remove("sec-$dayKey").remove("cnt-$dayKey").remove("scsum-$dayKey").remove("sccnt-$dayKey").apply()
                     show()
                 }.show()
         }, w = 82)
@@ -1288,22 +1323,16 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             detailCard.put(host.label("当天暂无录音记录，练琴复盘后会自动打卡。", 14, Muted), top = 10)
         } else {
             for (line in logText.lines().reversed()) {
-                val item = host.label(line, 14, Ink).apply {
-                    gravity = Gravity.START
-                    background = host.panel(CardSoft, 10, Stroke)
-                    pad(10, 8)
-                }
-                detailCard.put(item, top = 8)
+                detailCard.put(host.label(line, 14, Ink).apply {
+                    gravity = Gravity.START; background = host.panel(CardSoft, 10, Stroke); pad(10, 8)
+                }, top = 8)
             }
         }
 
         val noteInput = EditText(host).apply {
             hint = "记下今天拉了哪些段落、音准/换把心得…"
             setText(prefs.getString("day-$dayKey-note", ""))
-            minLines = 3
-            maxLines = 5
-            background = host.panel(CardSoft, 12, Stroke)
-            pad(12, 10)
+            minLines = 3; maxLines = 5; background = host.panel(CardSoft, 12, Stroke); pad(12, 10)
         }
         detailCard.put(noteInput, top = 12)
         detailCard.put(host.action("保存当日笔记", Blue, White, 15, radius = 12) {

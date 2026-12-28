@@ -7,8 +7,8 @@
 <key>CFBundleExecutable</key><string>Xianyin</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Icon.icns</string>
-<key>CFBundleShortVersionString</key><string>2.0.0</string>
-<key>CFBundleVersion</key><string>200</string>
+<key>CFBundleShortVersionString</key><string>2.1.0</string>
+<key>CFBundleVersion</key><string>210</string>
 <key>NSMicrophoneUsageDescription</key><string>用于小提琴实时调音、抗干扰拾音、实时跟谱与个人练习录音。</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>

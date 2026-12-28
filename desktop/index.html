@@ -10,423 +10,476 @@
 <script defer src="vendor/abcjs-basic-min.js"></script>
 <script defer src="scan.js"></script>
 <script defer src="score.js"></script>
+<script defer src="scales.js"></script>
 <script defer src="vendor/pitchy.js"></script>
 <script defer src="analysis.js"></script>
 <!-- local-library -->
 <script defer src="tuner_ui.js"></script>
+<script defer src="scale_ui.js"></script>
 <script defer src="editor.js"></script>
 <script defer src="studio.js"></script>
 </head>
 <body>
-<div class="shell">
-  <aside class="sidebar">
-    <div class="brand">
+<div class="app-frame">
+  <!-- 顶部通栏导航（告别笨重常驻边栏，空间全给曲库与谱面！） -->
+  <header class="topbar">
+    <div class="brand" id="brandHome" title="回到我的曲库">
       <div class="brand-mark">𝄞</div>
       <div class="brand-text">
         <strong>弦音</strong>
-        <span>Violin Trainer 2.0</span>
+        <span>2.1</span>
       </div>
     </div>
 
-    <div class="import-group">
-      <button class="btn primary full" id="import">＋ 导入乐谱 (图 / PDF / XML)</button>
-      <input type="file" id="files" multiple accept="image/jpeg,image/png,image/webp,.pdf,.musicxml,.xml,.mxl" hidden>
-      <div class="omr-mode-row">
-        <label class="toggle-chip" title="优先使用开源 homr 深度学习引擎（需本机 uv 环境），不可用时自动降级离线识别">
+    <nav class="seg-tabs" role="tablist" aria-label="主功能导航">
+      <button class="seg-tab active" data-view="library" role="tab" aria-selected="true">📁 我的曲库</button>
+      <button class="seg-tab" data-view="scales" role="tab" aria-selected="false">🪜 音阶陪练</button>
+      <button class="seg-tab" data-view="tuner" role="tab" aria-selected="false">🎯 调音与节拍</button>
+      <button class="seg-tab" data-view="calendar" role="tab" aria-selected="false">📅 练习日历</button>
+    </nav>
+
+    <div class="topbar-right">
+      <label class="inline-pill" title="标准音 A4 频率">
+        <span>A4</span>
+        <input type="number" id="globalA4" value="442" min="400" max="480">
+        <span>Hz</span>
+      </label>
+      <button class="btn sm ghost" id="lanBridgeBtn" title="开启局域网 AI 识谱服务供手机连接">📡 手机识谱</button>
+    </div>
+  </header>
+
+  <input type="file" id="files" multiple accept="image/jpeg,image/png,image/webp,.pdf,.musicxml,.xml,.mxl" hidden>
+
+  <!-- ==================== VIEW 1: 我的曲库（首屏文件夹视图） ==================== -->
+  <section class="view active" id="view-library">
+    <div class="lib-hero">
+      <div>
+        <h1>我的乐谱夹</h1>
+        <p class="muted-text" id="libSubtitle">像整理文件夹一样收藏你学会拉的每一首曲子，点开即可跟谱练琴或原地微调</p>
+      </div>
+      <div class="lib-hero-actions">
+        <label class="toggle-chip" title="优先使用开源 homr 深度学习引擎（6-7秒/页，准确率96%-100%）">
           <input type="checkbox" id="useAiOmr" checked>
-          <span>AI 高精度识谱</span>
+          <span>AI 识谱</span>
+          <span class="omr-badge" id="omrStatusBadge">检测中</span>
         </label>
-        <span class="omr-badge" id="omrStatusBadge">检测中</span>
+        <button class="btn primary" id="import">＋ 导入乐谱（图 / PDF / XML）</button>
       </div>
     </div>
 
-    <div class="section-head">
-      <h3>我的曲库</h3>
-      <span id="libCount" class="count-pill">0 首</span>
+    <!-- 文件夹分类条 + 搜索 -->
+    <div class="folder-bar">
+      <div class="folder-pills" id="folderPills"></div>
+      <div class="folder-right">
+        <button class="btn sm ghost" id="newFolderBtn">＋ 新建文件夹</button>
+        <input type="search" id="libSearch" class="search-input" placeholder="搜索曲名…">
+      </div>
     </div>
-    <nav id="library" class="library-list"></nav>
 
-    <footer class="sidebar-foot">
-      <button class="btn ghost full sm" id="lanBridgeBtn">📡 手机 AI 识谱服务</button>
-      <div class="foot-meta">
-        <span id="state" role="status">保存在本机</span>
-        <button class="link-danger" id="remove" hidden>移除当前页</button>
+    <!-- 曲谱封面卡片网格 -->
+    <div id="libGrid" class="lib-grid"></div>
+
+    <!-- 空状态 -->
+    <div id="libEmpty" class="empty-card" hidden>
+      <div class="empty-icon">📂</div>
+      <h2>这个文件夹里还没有乐谱</h2>
+      <p>直接把乐谱照片、PDF 或 MusicXML 拖到这里导入，或先去「音阶陪练」热身。</p>
+      <div class="empty-actions">
+        <button class="btn primary lg" id="choose">导入第一首乐谱</button>
+        <button class="btn lg" id="goScalesFromEmpty">🪜 去练音阶热身</button>
       </div>
-    </footer>
-  </aside>
+    </div>
 
-  <div class="workspace">
-    <header class="topbar">
-      <div class="seg-tabs" role="tablist" aria-label="主工作区">
-        <button class="seg-tab active" data-view="practice" role="tab" aria-selected="true">🎻 练琴与跟谱</button>
-        <button class="seg-tab" data-view="tuner" role="tab" aria-selected="false">🎯 调音与节拍</button>
-        <button class="seg-tab" data-view="editor" role="tab" aria-selected="false">✏️ 谱面校对</button>
-        <button class="seg-tab" data-view="calendar" role="tab" aria-selected="false">📅 练习日历</button>
-      </div>
-      <div class="topbar-right">
-        <label class="inline-pill" title="标准音 A4 频率">
-          <span>A4</span>
-          <input type="number" id="globalA4" value="442" min="400" max="480">
-          <span>Hz</span>
-        </label>
-        <button class="btn sm ghost" id="export" hidden>导出 MusicXML</button>
-      </div>
-    </header>
+    <div class="lib-foot">
+      <span id="state" role="status">保存在本机</span>
+      <span>提示：支持将任意图片 / PDF / MusicXML 直接拖入窗口导入</span>
+    </div>
+  </section>
 
-    <!-- VIEW 1: 沉浸练琴与实时跟谱工作台 -->
-    <section class="view active" id="view-practice">
-      <div id="practiceEmpty" class="empty-card">
-        <div class="empty-icon">𝄞</div>
-        <h1>拖入乐谱，立刻开始练琴</h1>
-        <p>支持图片（JPG / PNG / WebP）、PDF（自动 AI 识谱）以及 MusicXML 乐谱。支持自由速度实时跟谱、排练抗干扰、暂停续录与最灾难乐段循环回听。</p>
-        <div class="empty-actions">
-          <button class="btn primary lg" id="choose">导入乐谱</button>
-          <button class="btn lg" id="scale">试练 D 大调音阶</button>
-          <button class="btn ghost lg" id="goTunerFromEmpty">直接去调音</button>
-        </div>
-      </div>
-
-      <div id="practiceMain" hidden>
-        <div class="card practice-bar">
-          <div class="practice-title-row">
-            <div>
-              <h1 id="practicePieceTitle">曲目</h1>
-              <div class="sub-meta" id="practiceSubMeta">准备就绪</div>
-            </div>
-            <div class="bar-actions">
-              <select id="scope" aria-label="练习范围">
-                <option value="page">本页</option>
-                <option value="all">整首</option>
-                <option value="row">当前行</option>
-                <option value="focus" hidden>自选片段</option>
-              </select>
-              <button class="btn sm" id="pickBars">选小节</button>
-              <button class="btn sm ghost" id="toggleOriginal" hidden>原谱对照</button>
-            </div>
-          </div>
-
-          <div class="practice-controls">
-            <div class="ctrl-cluster">
-              <label class="ctrl-input">
-                <span>速度</span>
-                <input type="number" id="tempo" value="80" min="30" max="240">
-                <span>BPM</span>
-              </label>
-              <button class="btn sm" id="tick">节拍关</button>
-              <button class="btn sm" id="practiceAntiNoise" title="排练厅/合奏环境开启，切除低频轰鸣并锁定近场小提琴谐波">抗干扰：关</button>
-            </div>
-
-            <div class="ctrl-cluster rec-cluster">
-              <button class="btn jade" id="mic">● 开始录音练琴</button>
-              <button class="btn warn" id="pauseRec" hidden>⏸ 暂停</button>
-              <button class="btn danger-soft" id="discardRec" hidden>↺ 放弃重录</button>
-              <button class="btn primary" id="finishRec" hidden>✓ 完成复盘</button>
-              <button class="btn ghost" id="loadTake">导入录音</button>
-              <button class="btn ghost" id="recentTake" hidden>上次复盘</button>
-              <input id="audioFile" type="file" accept="audio/*,.m4a,.wav,.mp3,.webm" hidden>
-            </div>
-          </div>
-
-          <!-- 录音中实时跟谱状态条 -->
-          <div id="liveBanner" class="live-banner" hidden>
-            <span class="rec-dot" id="recDot"></span>
-            <strong id="liveStatusText">准备就绪</strong>
-            <span class="live-pitch-chip" id="livePitchChip">—</span>
-            <span class="live-noisy-pill" id="liveNoisyPill" hidden>NOISY</span>
-            <span class="live-follow-hint" id="liveFollowHint">音高实时跟谱中</span>
-          </div>
-
-          <!-- 复盘评分与最灾难片段面板 -->
-          <div id="reviewDeck" class="review-deck" hidden>
-            <div class="kpi-grid">
-              <div class="kpi-card">
-                <span class="kpi-label">音准得分</span>
-                <strong class="kpi-value" id="kpiIntonation">—</strong>
-                <span class="kpi-sub" id="kpiIntonationSub">±10 音分合格率</span>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">节奏稳定度</span>
-                <strong class="kpi-value" id="kpiRhythm">—</strong>
-                <span class="kpi-sub">相对拍速一致率</span>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">音符匹配</span>
-                <strong class="kpi-value" id="kpiMatched">—</strong>
-                <span class="kpi-sub" id="kpiMatchedSub">点击下方音符单音回听</span>
-              </div>
-            </div>
-
-            <div id="disasterCard" class="disaster-card" hidden>
-              <div class="disaster-info">
-                <span class="disaster-tag">最需改进乐段</span>
-                <strong id="disasterTitle">第 1–4 小节</strong>
-                <span id="disasterDesc">平均偏差 24 音分</span>
-              </div>
-              <div class="disaster-actions">
-                <button class="btn danger" id="repeat">🔁 循环重播此段</button>
-                <button class="btn primary" id="again">🐢 75% 慢练这段</button>
-              </div>
-            </div>
-
-            <div id="listening" class="player-bar">
-              <audio id="player" controls></audio>
-              <div class="legend">
-                <span class="dot blue"></span>偏低
-                <span class="dot jade"></span>±10¢ 准确
-                <span class="dot coral"></span>偏高
-                <span class="dot muted"></span>待确认
-              </div>
-              <button class="btn sm ghost push" id="clearReview">返回练琴</button>
-              <button class="btn sm link-danger" id="discard">删除录音</button>
-            </div>
-          </div>
-
-          <div id="feedback" class="feedback-line" role="status"></div>
-        </div>
-
-        <div id="originalScore" class="card original-panel" hidden></div>
-        <div id="practiceScore" class="card score-stage"></div>
-      </div>
-    </section>
-
-    <!-- VIEW 2: 大气深炭灰精密调音盘 + 节拍器 -->
-    <section class="view" id="view-tuner">
-      <div class="tuner-layout">
-        <div class="card tuner-card">
-          <!-- 顶部致敬参考图的绿色节拍 + 音叉快捷栏 -->
-          <div class="tuner-quickbar">
-            <button class="q-bpm" id="tunerBpmBadge" title="点击修改节拍速度">♩ = <span id="tunerBpmVal">96</span></button>
-            <button class="q-play" id="tunerMetroToggle" title="快捷打拍">▶</button>
-            <button class="q-fork" id="tunerForkBtn" title="播放当前目标音标准音叉">
-              <span class="fork-icon">⑂</span>
-              <span id="tunerForkLabel">听标准音 A4 (La)</span>
-            </button>
-            <button class="q-anti" id="tunerAntiBtn" title="排练厅抗干扰模式：185Hz 高通 + 近场小提琴谐波显著性 + Track-Lock">
-              🛡 抗干扰：<strong id="tunerAntiState">关</strong>
-            </button>
-          </div>
-
-          <!-- 中央高对比深炭灰精密调音表盘 Canvas -->
-          <div class="dial-shell">
-            <div class="dial-overlay-top">
-              <span class="dial-a4" id="dialA4Label">A4 = 442Hz</span>
-              <span class="dial-tol-btn" id="dialTolBtn" title="切换判准范围">判准 ±10¢</span>
-            </div>
-            <canvas id="tunerCanvas" width="760" height="620"></canvas>
-          </div>
-
-          <!-- 底部弦位锁定 & 启停控制 -->
-          <div class="string-bar" id="tunerModes">
-            <button class="str-btn active" data-mode="0">自动识弦</button>
-            <button class="str-btn" data-mode="55">G 弦<small>Sol</small></button>
-            <button class="str-btn" data-mode="62">D 弦<small>Re</small></button>
-            <button class="str-btn" data-mode="69">A 弦<small>La</small></button>
-            <button class="str-btn" data-mode="76">E 弦<small>Mi</small></button>
-            <button class="str-btn" data-mode="-1">全音域<small>Do–Si</small></button>
-          </div>
-
-          <div class="tuner-footer">
-            <button class="btn lg jade full" id="tunerPowerBtn">🎙 开始调音</button>
+  <!-- ==================== VIEW 2: 曲谱详情工作台（练琴 ⇄ 原地编辑一体化！） ==================== -->
+  <section class="view" id="view-sheet">
+    <!-- 顶部一体化控制栏 -->
+    <div class="sheet-bar card">
+      <div class="sheet-bar-top">
+        <div class="sheet-crumbs">
+          <button class="btn sm ghost" id="backToLibrary">← 返回曲库</button>
+          <div class="sheet-title-wrap">
+            <h1 id="practicePieceTitle">曲目</h1>
+            <span class="meta-chip" id="sheetKeyMeter">—</span>
+            <span class="meta-chip subtle" id="practiceSubMeta">—</span>
           </div>
         </div>
 
-        <!-- 右侧专业节拍器 & 空弦音叉卡片 -->
-        <div class="side-panels">
-          <div class="card metro-card">
-            <div class="card-head">
-              <h2>节拍器</h2>
-              <span class="muted-tag" id="metroStatusTag">待机</span>
-            </div>
-            <div class="metro-display">
-              <div class="beat-dots" id="metroDots"></div>
-              <div class="bpm-big"><span id="metroBpmBig">96</span><small>BPM</small></div>
-              <div class="bpm-slider-row">
-                <button class="btn icon" id="bpmMinus">−</button>
-                <input type="range" id="bpmSlider" min="30" max="240" value="96">
-                <button class="btn icon" id="bpmPlus">＋</button>
-              </div>
-            </div>
-            <div class="meter-pills" id="metroMeters">
-              <button class="pill" data-beats="2">2/4</button>
-              <button class="pill" data-beats="3">3/4</button>
-              <button class="pill active" data-beats="4">4/4</button>
-              <button class="pill" data-beats="5">5/4</button>
-              <button class="pill" data-beats="6">6/4</button>
-            </div>
-            <div class="metro-actions">
-              <button class="btn full" id="tapTempoBtn">👆 点按测速 (Tap)</button>
-              <button class="btn primary full" id="metroMainToggle">▶ 开始打拍</button>
-            </div>
-          </div>
-
-          <div class="card fork-card">
-            <div class="card-head">
-              <h2>四弦标准音叉</h2>
-              <span class="muted-tag" id="forkA4Tag">A4 = 442 Hz</span>
-            </div>
-            <div class="fork-grid" id="forkGrid">
-              <button class="fork-tile" data-midi="55"><strong>G3</strong><span>Sol</span><small id="hz-55">196.9 Hz</small></button>
-              <button class="fork-tile" data-midi="62"><strong>D4</strong><span>Re</span><small id="hz-62">295.0 Hz</small></button>
-              <button class="fork-tile" data-midi="69"><strong>A4</strong><span>La</span><small id="hz-69">442.0 Hz</small></button>
-              <button class="fork-tile" data-midi="76"><strong>E5</strong><span>Mi</span><small id="hz-76">662.3 Hz</small></button>
-            </div>
-            <p class="tip-text">提示：在嘈杂乐团排练厅调音时，请打开左侧 <strong>🛡 抗干扰</strong> 并点选对应空弦，系统将切除 165Hz 以下低频并抑制远场乐器干扰。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 3: 谱面校对与人工精修工作台 -->
-    <section class="view" id="view-editor">
-      <div id="editorEmpty" class="empty-card">
-        <div class="empty-icon">✏️</div>
-        <h1>还没有选中乐谱</h1>
-        <p>请先从左侧曲库选择一首乐谱，或导入新谱图 / PDF 进行 AI 识别与人工精修。</p>
-      </div>
-
-      <div id="editor" hidden>
-        <div class="card editor-head-card">
-          <div class="editor-head-row">
-            <div>
-              <h1 id="title"></h1>
-              <span id="check" class="check-badge"></span>
-            </div>
-            <div class="bar-actions">
-              <button class="btn sm" id="full">整页对照</button>
-              <button class="btn sm jade" id="study">去练这首 →</button>
-              <button class="btn sm primary" id="exportBtn2">导出 MusicXML</button>
-            </div>
-          </div>
-          <div class="editor-toolbar">
-            <div class="row-pills" id="rows"></div>
-            <div class="bar-actions">
-              <select id="key" aria-label="本行调号"></select>
-              <select id="meter" aria-label="本行拍号"></select>
-              <button class="btn sm" id="applyPage">应用到本页</button>
-            </div>
-          </div>
+        <!-- 原地模式切换：练琴 vs 编辑（一眼可见，无缝同步！） -->
+        <div class="mode-switch" role="tablist">
+          <button class="mode-btn active" id="modePracticeBtn">🎻 练琴模式</button>
+          <button class="mode-btn" id="modeEditBtn">✏️ 编辑谱面</button>
         </div>
 
-        <article class="card editor-stage">
-          <div class="pane-head" id="sourcePaneHead">
-            <h2>原谱参考</h2>
-            <button class="btn sm" id="insert">＋ 原图补音</button>
-            <span id="hint" class="muted-text">点击原谱音符快速定位</span>
-            <button class="btn sm ghost push" id="toggleSourceFold">折叠原谱</button>
-            <button class="btn sm ghost" id="zoom">放大</button>
+        <div class="sheet-bar-right">
+          <div class="zoom-group" title="谱面缩放">
+            <button class="btn xs ghost" id="sheetZoomOut">A−</button>
+            <span id="sheetZoomVal">100%</span>
+            <button class="btn xs ghost" id="sheetZoomIn">A＋</button>
           </div>
-          <div id="crop"><div id="source"><img id="image" alt="原谱"><div id="spots"></div></div></div>
-
-          <div class="pane-head split">
-            <h2>电子谱精修</h2>
-            <button hidden class="btn sm" id="addAfter">＋ 后方补音</button>
-            <span class="muted-text">快捷键：← → 选音 · ↑ ↓ 改音高 · Delete 删除 · ⌘Z 撤销</span>
-            <button class="btn sm ghost push" id="undo">撤销</button>
-            <button class="btn sm" id="done">标为已校对</button>
-          </div>
-          <div id="scoreScroll"><div id="score"></div></div>
-
-          <div class="controls">
-            <span id="note" class="note-pill">—</span>
-            <div class="btn-group">
-              <button class="btn sm" id="down" title="低一级 ↓">↓ 降音</button>
-              <button class="btn sm" id="up" title="高一级 ↑">↑ 升音</button>
-            </div>
-            <select id="acc" aria-label="临时记号"><option value="">随调号</option><option value="1">♯ 升</option><option value="-1">♭ 降</option><option value="0">♮ 还原</option></select>
-            <select id="length" aria-label="音符时值"></select>
-            <select id="tuple" aria-label="连音"><option value="0">常规</option><option value="3">三连音</option><option value="5">五连音</option></select>
-            <button class="btn sm" id="rest">休止</button>
-            <button class="btn sm" id="tie">延音</button>
-            <button class="btn sm" id="bar">前置小节线</button>
-            <button class="btn sm danger-soft push" id="delete">删除音符</button>
-          </div>
-        </article>
-
-        <div class="editor-bottom">
-          <button class="btn" id="prev">← 上一行</button>
-          <button class="btn primary" id="next">下一行 →</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 4: 现代月历练习日历 -->
-    <section class="view" id="view-calendar">
-      <div class="cal-stats-grid">
-        <div class="card kpi-card">
-          <span class="kpi-label">本月练琴</span>
-          <strong class="kpi-value" id="calDays">0 天</strong>
-          <span class="kpi-sub">坚持打卡记录</span>
-        </div>
-        <div class="card kpi-card">
-          <span class="kpi-label">本月累计时长</span>
-          <strong class="kpi-value" id="calMinutes">0 分钟</strong>
-          <span class="kpi-sub">有效录音与复盘</span>
-        </div>
-        <div class="card kpi-card">
-          <span class="kpi-label">本月平均音准</span>
-          <strong class="kpi-value" id="calAvgScore">—</strong>
-          <span class="kpi-sub">已评分场次均值</span>
-        </div>
-        <div class="card kpi-card">
-          <span class="kpi-label">累计总场次</span>
-          <strong class="kpi-value" id="calTotalSessions">0 次</strong>
-          <span class="kpi-sub">本地隐私安全存储</span>
+          <button class="btn sm ghost" id="export">导出 XML</button>
         </div>
       </div>
 
-      <div class="cal-layout">
-        <div class="card cal-grid-card">
-          <div class="cal-nav">
-            <button class="btn sm ghost" id="calPrevMonth">‹ 上月</button>
-            <h2 id="calMonthTitle">2026 年 12 月</h2>
-            <div class="bar-actions">
-              <button class="btn sm ghost" id="calTodayBtn">今天</button>
-              <button class="btn sm ghost" id="calNextMonth">下月 ›</button>
-            </div>
-          </div>
-          <div class="cal-weekdays">
-            <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
-          </div>
-          <div class="cal-days" id="calGrid"></div>
+      <!-- 练琴模式工具条 -->
+      <div id="practiceToolbar" class="sub-toolbar">
+        <div class="ctrl-cluster">
+          <select id="scope" aria-label="练习范围">
+            <option value="all">全曲</option>
+            <option value="page">当前页</option>
+            <option value="focus" hidden>自选小节</option>
+          </select>
+          <div id="pageTabsPractice" class="mini-pills" hidden></div>
+          <button class="btn sm" id="pickBars">选小节</button>
+          <label class="ctrl-input">
+            <span>速度</span>
+            <input type="number" id="tempo" value="80" min="30" max="240">
+            <span>BPM</span>
+          </label>
+          <button class="btn sm" id="tick">节拍：关</button>
+          <button class="btn sm" id="practiceAntiNoise">🛡 抗干扰：关</button>
+          <button class="btn sm ghost" id="toggleOriginal" hidden>原谱对照</button>
         </div>
 
-        <div class="card cal-detail-card">
+        <div class="ctrl-cluster rec-cluster">
+          <button class="btn jade" id="mic">● 开始录音练琴</button>
+          <button class="btn warn" id="pauseRec" hidden>⏸ 暂停</button>
+          <button class="btn danger-soft" id="discardRec" hidden>↺ 放弃重录</button>
+          <button class="btn primary" id="finishRec" hidden>✓ 完成复盘</button>
+          <button class="btn sm ghost" id="loadTake">导入录音</button>
+          <button class="btn sm ghost" id="recentTake" hidden>上次复盘</button>
+          <input id="audioFile" type="file" accept="audio/*,.m4a,.wav,.mp3,.webm" hidden>
+        </div>
+      </div>
+
+      <!-- 原地编辑模式工具条（Sibelius 风格！） -->
+      <div id="editToolbar" class="sub-toolbar edit-toolbar" hidden>
+        <div class="ctrl-cluster">
+          <span id="editNotePill" class="note-pill">点选音符</span>
+          <div class="btn-group">
+            <button class="btn sm" id="edDown" title="降一级 ↓">↓</button>
+            <button class="btn sm" id="edUp" title="升一级 ↑">↑</button>
+            <button class="btn sm" id="edOctDown" title="降八度 Shift+↓">−8va</button>
+            <button class="btn sm" id="edOctUp" title="升八度 Shift+↑">+8va</button>
+          </div>
+          <select id="edAcc" aria-label="临时记号" title="快捷键：7升 8降 9还原 0随谱">
+            <option value="">随调号 (0)</option>
+            <option value="1">♯ 升 (7)</option>
+            <option value="-1">♭ 降 (8)</option>
+            <option value="0">♮ 还原 (9)</option>
+          </select>
+          <select id="edLength" aria-label="时值" title="Sibelius 数字键 1-6 + 句点附点"></select>
+          <button class="btn sm" id="edDot" title="切换附点 (.)">附点 .</button>
+          <select id="edTuple" aria-label="连音">
+            <option value="0">常规</option>
+            <option value="3">三连音</option>
+            <option value="5">五连音</option>
+          </select>
+          <button class="btn sm" id="edRest" title="切换休止 (R)">休止 R</button>
+          <button class="btn sm" id="edTie" title="切换延音 (T)">延音 T</button>
+          <button class="btn sm" id="edBar" title="前置小节线 (B)">小节线 B</button>
+          <button class="btn sm" id="edInsertAfter" title="在后方插入音符 (I)">＋插音 I</button>
+          <button class="btn sm danger-soft" id="edDelete" title="删除音符 (Delete)">删除</button>
+        </div>
+
+        <div class="ctrl-cluster">
+          <select id="edKey" aria-label="本行调号"></select>
+          <select id="edMeter" aria-label="本行拍号"></select>
+          <button class="btn sm" id="edApplyPage">应用本页</button>
+          <button class="btn sm ghost" id="edShowOrigBtn" hidden>对照原谱</button>
+          <button class="btn sm ghost" id="edUndo" title="撤销 ⌘Z">撤销</button>
+          <button class="btn sm ghost" id="edRedo" title="重做 ⌘⇧Z">重做</button>
+          <button class="btn sm ghost" id="edShortcutHelpBtn" title="查看西贝柳斯风格快捷键">⌨ 快捷键</button>
+        </div>
+      </div>
+
+      <!-- 录音中实时跟谱状态条 -->
+      <div id="liveBanner" class="live-banner" hidden>
+        <span class="rec-dot" id="recDot"></span>
+        <strong id="liveStatusText">准备就绪</strong>
+        <span class="live-pitch-chip" id="livePitchChip">—</span>
+        <span class="live-noisy-pill" id="liveNoisyPill" hidden>NOISY</span>
+        <span class="live-follow-hint" id="liveFollowHint">音高实时跟谱中</span>
+      </div>
+
+      <!-- 复盘评分与最灾难片段面板 -->
+      <div id="reviewDeck" class="review-deck" hidden>
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">音准得分</span>
+            <strong class="kpi-value" id="kpiIntonation">—</strong>
+            <span class="kpi-sub" id="kpiIntonationSub">±10 音分合格率</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">节奏稳定度</span>
+            <strong class="kpi-value" id="kpiRhythm">—</strong>
+            <span class="kpi-sub">相对拍速一致率</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">音符匹配</span>
+            <strong class="kpi-value" id="kpiMatched">—</strong>
+            <span class="kpi-sub" id="kpiMatchedSub">点击音符单音回听</span>
+          </div>
+        </div>
+
+        <div id="disasterCard" class="disaster-card" hidden>
+          <div class="disaster-info">
+            <span class="disaster-tag">最需改进乐段</span>
+            <strong id="disasterTitle">第 1–4 小节</strong>
+            <span id="disasterDesc">平均偏差 24¢</span>
+          </div>
+          <div class="disaster-actions">
+            <button class="btn danger sm" id="repeat">🔁 循环重播此段</button>
+            <button class="btn primary sm" id="again">🐢 75% 慢练这段</button>
+          </div>
+        </div>
+
+        <div id="listening" class="player-bar">
+          <audio id="player" controls></audio>
+          <div class="legend">
+            <span class="dot blue"></span>偏低
+            <span class="dot jade"></span>±10¢ 准确
+            <span class="dot coral"></span>偏高
+            <span class="dot muted"></span>待确认
+          </div>
+          <button class="btn sm ghost push" id="clearReview">返回练琴</button>
+          <button class="btn sm link-danger" id="discard">删除录音</button>
+        </div>
+      </div>
+
+      <div id="feedback" class="feedback-line" role="status"></div>
+    </div>
+
+    <!-- 编辑模式可选折叠的原谱对照抽屉 -->
+    <div id="editSourceDrawer" class="card edit-source-drawer" hidden>
+      <div class="pane-head">
+        <strong id="editSourceRowLabel">当前行原谱参考</strong>
+        <button class="btn xs" id="edAddSpot">＋ 点击原图补音</button>
+        <span id="edSpotHint" class="muted-text">点击原图音符快速定位</span>
+        <button class="btn xs ghost push" id="edSourceZoom">放大</button>
+        <button class="btn xs ghost" id="edCloseSource">收起原谱</button>
+      </div>
+      <div id="edCrop"><div id="edSource"><img id="edImage" alt="原谱"><div id="edSpots"></div></div></div>
+    </div>
+
+    <!-- 练琴模式可选折叠的原谱对照 -->
+    <div id="originalScore" class="card original-panel" hidden></div>
+
+    <!-- 出版级紧凑规整乐谱纸（练琴与编辑共享同一份实时渲染乐谱！） -->
+    <div class="card score-paper" id="scorePaper">
+      <div class="paper-header">
+        <h2 id="paperTitle"></h2>
+        <span id="paperMeta" class="muted-text"></span>
+      </div>
+      <div id="practiceScore" class="engraved-sheet"></div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 3: 音阶与基本功发声陪练 ==================== -->
+  <section class="view" id="view-scales">
+    <div class="card scale-control-card">
+      <div class="scale-top-row">
+        <div>
+          <h1 id="scaleTitle">G 大调 · 大调音阶（1 个八度）</h1>
+          <p class="muted-text" id="scaleTip">1 个升号 (F♯) · G 弦空弦起，2-3 指贴紧</p>
+        </div>
+        <div class="scale-play-actions">
+          <button class="btn jade" id="scalePlayAlongBtn">🔊 示范领奏跟拉</button>
+          <button class="btn primary" id="scaleDroneBtn">🎻 持续主音 Drone</button>
+          <button class="btn ghost" id="scaleListenBtn">👂 仅听示范</button>
+        </div>
+      </div>
+
+      <div class="scale-selectors">
+        <div class="sel-row">
+          <span class="sel-label">类型</span>
+          <div class="pill-group" id="scaleTypePills"></div>
+          <span class="sel-label ml">八度</span>
+          <div class="pill-group" id="scaleOctPills">
+            <button class="pill active" data-oct="1">1 个八度</button>
+            <button class="pill" data-oct="2">2 个八度</button>
+          </div>
+          <span class="sel-label ml">速度</span>
+          <label class="ctrl-input">
+            <input type="number" id="scaleBpm" value="60" min="36" max="160">
+            <span>BPM</span>
+          </label>
+          <label class="toggle-chip ml" title="领奏或主音伴奏时开启麦克风实时检验你的音准（拉准音符变绿）">
+            <input type="checkbox" id="scaleLiveCheck" checked>
+            <span>实时测音准</span>
+          </label>
+        </div>
+
+        <div class="sel-row">
+          <span class="sel-label">调性</span>
+          <div class="key-grid" id="scaleKeyPills"></div>
+        </div>
+      </div>
+
+      <!-- 音阶陪练实时音准指示条 -->
+      <div id="scaleLiveBar" class="scale-live-bar" hidden>
+        <span class="scale-live-status" id="scaleLiveStatus">准备领奏…</span>
+        <span class="scale-live-target" id="scaleLiveTarget">目标：G3</span>
+        <span class="scale-live-you" id="scaleLiveYou">等待拉弦…</span>
+      </div>
+    </div>
+
+    <!-- 紧凑出版级音阶五线谱画布 -->
+    <div class="card score-paper scale-paper">
+      <div class="paper-header">
+        <h2 id="scalePaperTitle">G 大调音阶</h2>
+        <span class="muted-text">点击任意音符可单独试听标准音 · 建议佩戴耳机跟拉</span>
+      </div>
+      <div id="scaleScoreHost" class="engraved-sheet"></div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 4: 大气居中变绿调音盘 + 极简节拍器 ==================== -->
+  <section class="view" id="view-tuner">
+    <div class="tuner-layout">
+      <div class="card tuner-card">
+        <!-- 顶部参考图同款精简工具条 -->
+        <div class="tuner-quickbar">
+          <button class="q-bpm" id="tunerBpmBadge" title="在右侧调节节拍速度">♩ = <span id="tunerBpmVal">96</span></button>
+          <button class="q-play" id="tunerMetroToggle" title="快捷打拍">▶</button>
+          <button class="q-fork" id="tunerForkBtn" title="点按播放基准音叉">⑂ <span id="tunerForkLabel">A4</span></button>
+          <div class="display-mode-toggle" title="切换中央超大显示为音名或唱名">
+            <button class="dm-btn active" data-disp="letter">音名 ABC</button>
+            <button class="dm-btn" data-disp="solfege">唱名 DoReMi</button>
+          </div>
+          <button class="q-anti" id="tunerAntiBtn" title="排练厅抗干扰模式">🛡 <strong id="tunerAntiState">关</strong></button>
+        </div>
+
+        <!-- 大气深炭灰精密调音表盘（进入即自动拾音，点击表盘可暂停/继续） -->
+        <div class="dial-shell" id="dialShell" title="点击表盘可暂停或继续拾音">
+          <div class="dial-overlay-top">
+            <span class="dial-a4" id="dialA4Label">A4 = 442Hz</span>
+            <span class="dial-live-pill" id="dialLivePill">● 实时监听中</span>
+            <span class="dial-tol-btn" id="dialTolBtn" title="切换判准范围">判准 ±10¢</span>
+          </div>
+          <canvas id="tunerCanvas" width="760" height="600"></canvas>
+        </div>
+
+        <!-- 简洁模式条：默认全音域，调空弦时按需点选 G/D/A/E -->
+        <div class="string-bar" id="tunerModes">
+          <button class="str-btn active" data-mode="-1">全音域</button>
+          <button class="str-btn" data-mode="0">自动空弦</button>
+          <button class="str-btn" data-mode="55">G 弦</button>
+          <button class="str-btn" data-mode="62">D 弦</button>
+          <button class="str-btn" data-mode="69">A 弦</button>
+          <button class="str-btn" data-mode="76">E 弦</button>
+        </div>
+      </div>
+
+      <!-- 右侧极简节拍器卡片 -->
+      <div class="side-panels">
+        <div class="card metro-card">
           <div class="card-head">
-            <h2 id="calSelectedTitle">今日练习详情</h2>
-            <div class="bar-actions">
-              <button class="btn sm ghost" id="exportStats">导出统计 JSON</button>
-              <button class="btn sm link-danger" id="clearDay">清空当天</button>
+            <h2>节拍器</h2>
+            <span class="muted-tag" id="metroStatusTag">待机</span>
+          </div>
+          <div class="metro-display">
+            <div class="beat-dots" id="metroDots"></div>
+            <div class="bpm-big"><span id="metroBpmBig">96</span><small>BPM</small></div>
+            <div class="bpm-slider-row">
+              <button class="btn icon" id="bpmMinus">−</button>
+              <input type="range" id="bpmSlider" min="30" max="240" value="96">
+              <button class="btn icon" id="bpmPlus">＋</button>
             </div>
           </div>
-          <div id="sessions" class="session-list"></div>
-          <div class="memo-box">
-            <label for="memo">练琴笔记与复盘心得</label>
-            <textarea id="memo" placeholder="记录今天练了哪几段、换把或揉弦体会、下次排练要注意的小节…"></textarea>
-            <div class="memo-actions">
-              <span id="memoSavedHint" class="muted-text"></span>
-              <button class="btn primary sm" id="saveDay">保存笔记</button>
-            </div>
+          <div class="meter-pills" id="metroMeters">
+            <button class="pill" data-beats="2">2/4</button>
+            <button class="pill" data-beats="3">3/4</button>
+            <button class="pill active" data-beats="4">4/4</button>
+            <button class="pill" data-beats="5">5/4</button>
+            <button class="pill" data-beats="6">6/4</button>
+          </div>
+          <div class="metro-actions">
+            <button class="btn full" id="tapTempoBtn">👆 点按测速</button>
+            <button class="btn primary full" id="metroMainToggle">▶ 开始打拍</button>
+          </div>
+          <p class="tip-text">调音页已开启<strong>自动实时拾音</strong>，拉准瞬间中央大字与表盘同步变绿；点表盘可暂停冻结画面，点顶部 <strong>⑂</strong> 听基准音叉。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 5: 现代月历练习日历 ==================== -->
+  <section class="view" id="view-calendar">
+    <div class="cal-stats-grid">
+      <div class="card kpi-card">
+        <span class="kpi-label">本月练琴</span>
+        <strong class="kpi-value" id="calDays">0 天</strong>
+        <span class="kpi-sub">坚持打卡记录</span>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">本月累计时长</span>
+        <strong class="kpi-value" id="calMinutes">0 分钟</strong>
+        <span class="kpi-sub">有效录音与复盘</span>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">本月平均音准</span>
+        <strong class="kpi-value" id="calAvgScore">—</strong>
+        <span class="kpi-sub">已评分场次均值</span>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">累计总场次</span>
+        <strong class="kpi-value" id="calTotalSessions">0 次</strong>
+        <span class="kpi-sub">本地隐私安全存储</span>
+      </div>
+    </div>
+
+    <div class="cal-layout">
+      <div class="card cal-grid-card">
+        <div class="cal-nav">
+          <button class="btn sm ghost" id="calPrevMonth">‹ 上月</button>
+          <h2 id="calMonthTitle">2026 年 12 月</h2>
+          <div class="bar-actions">
+            <button class="btn sm ghost" id="calTodayBtn">今天</button>
+            <button class="btn sm ghost" id="calNextMonth">下月 ›</button>
+          </div>
+        </div>
+        <div class="cal-weekdays">
+          <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+        </div>
+        <div class="cal-days" id="calGrid"></div>
+      </div>
+
+      <div class="card cal-detail-card">
+        <div class="card-head">
+          <h2 id="calSelectedTitle">今日练习详情</h2>
+          <div class="bar-actions">
+            <button class="btn sm ghost" id="exportStats">导出统计 JSON</button>
+            <button class="btn sm link-danger" id="clearDay">清空当天</button>
+          </div>
+        </div>
+        <div id="sessions" class="session-list"></div>
+        <div class="memo-box">
+          <label for="memo">练琴笔记与复盘心得</label>
+          <textarea id="memo" placeholder="记录今天练了哪几段、换把或揉弦体会、下次排练要注意的小节…"></textarea>
+          <div class="memo-actions">
+            <span id="memoSavedHint" class="muted-text"></span>
+            <button class="btn primary sm" id="saveDay">保存笔记</button>
           </div>
         </div>
       </div>
-    </section>
-  </div>
+    </div>
+  </section>
 </div>
 
 <!-- 辅助轻量弹窗 -->
-<dialog id="preview" class="modal wide">
-  <div class="modal-head"><h2>整页对照</h2><button class="btn sm ghost" id="close">关闭</button></div>
-  <div id="sheet"></div>
-</dialog>
-
 <dialog id="download" class="modal">
   <h2>导出 MusicXML（可导入手机端）</h2>
   <p id="progress" class="muted-text"></p>
-  <p class="muted-text">导出的标准 MusicXML 文件可直接发送到手机，在「弦音」Android 版一键导入练习。</p>
+  <p class="muted-text">导出的标准 MusicXML 可直接传到手机，在「弦音」Android 版一键导入。</p>
   <div class="modal-actions">
     <button class="btn ghost" id="cancel">取消</button>
-    <button class="btn" id="rowXML">仅本行</button>
-    <button class="btn" id="pageXML">仅本页</button>
+    <button class="btn" id="pageXML">仅当前页</button>
     <button class="btn primary" id="pieceXML">导出全曲</button>
   </div>
 </dialog>
@@ -447,9 +500,40 @@
   </form>
 </dialog>
 
+<dialog id="shortcutModal" class="modal">
+  <h2>⌨ 西贝柳斯 (Sibelius) 风格改谱快捷键</h2>
+  <div class="shortcut-grid">
+    <div><kbd>←</kbd> <kbd>→</kbd></div><div>选择前 / 后一个音符</div>
+    <div><kbd>A</kbd> – <kbd>G</kbd></div><div>直接改为对应音名（自动取最近八度）</div>
+    <div><kbd>↑</kbd> <kbd>↓</kbd></div><div>升高 / 降低一个谱位音级</div>
+    <div><kbd>Shift</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd></div><div>直接升高 / 降低一整个八度</div>
+    <div><kbd>1</kbd> – <kbd>6</kbd></div><div>时值：1=32分 · 2=16分 · 3=8分 · 4=4分 · 5=2分 · 6=全音符</div>
+    <div><kbd>.</kbd></div><div>一键开关附点音符</div>
+    <div><kbd>7</kbd> <kbd>8</kbd> <kbd>9</kbd> <kbd>0</kbd></div><div>临时记号：7=♯升 · 8=♭降 · 9=♮还原 · 0=随调号</div>
+    <div><kbd>R</kbd> / <kbd>T</kbd> / <kbd>B</kbd></div><div>切换休止符 / 延音线 / 前置小节线</div>
+    <div><kbd>I</kbd> / <kbd>Delete</kbd></div><div>后方插入音符 / 删除当前音符</div>
+    <div><kbd>⌘Z</kbd> / <kbd>⌘⇧Z</kbd></div><div>撤销 / 重做（最多 60 步）</div>
+  </div>
+  <div class="modal-actions">
+    <button class="btn primary" id="closeShortcutModal">知道了</button>
+  </div>
+</dialog>
+
+<dialog id="folderModal" class="modal">
+  <form id="folderForm">
+    <h2>新建乐谱文件夹</h2>
+    <p class="muted-text">例如：乐团排练、独奏曲目、考级曲库、视奏练习…</p>
+    <input type="text" id="newFolderName" class="text-input" placeholder="输入文件夹名称" maxlength="20" required>
+    <div class="modal-actions">
+      <button type="button" class="btn ghost" id="cancelFolderBtn">取消</button>
+      <button type="submit" class="btn primary">创建文件夹</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="lanModal" class="modal">
   <h2>📡 手机 AI 高精度识谱服务</h2>
-  <p class="muted-text">开启后，同一 Wi-Fi 下的 Android「弦音」手机端拍照或导入 PDF 时，将自动调用你电脑上的开源 <strong>homr</strong> 引擎（96%–100% 准确率，约 7 秒/页）。</p>
+  <p class="muted-text">开启后，同一 Wi-Fi 下的 Android 手机拍照或导入 PDF 将直接调用电脑上的开源 <strong>homr</strong> 引擎（96%–100% 准确率）。</p>
   <div class="lan-status-box" id="lanStatusBox">服务状态：未启动</div>
   <div class="modal-actions">
     <button class="btn ghost" id="lanCloseBtn">关闭</button>

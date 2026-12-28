@@ -645,17 +645,18 @@
   }
 
   function plan(score, rows) {
+    const ScoreRef = scope.Score || (typeof require === "function" ? require("./score.js").Score : null);
     let beat = 0;
     let bar = score.firstBar || 1;
     let link = false;
     let slot = 0;
     const notes = [];
     for (const r of rows) {
-      for (const m of scope.Score.measures(score, r)) {
+      for (const m of ScoreRef.measures(score, r)) {
         for (const { n, alt } of m.items) {
           const length = (n.len / 12) * (n.tuple === 3 ? 2 / 3 : n.tuple === 5 ? 4 / 5 : 1);
           if (!n.rest) {
-            const { letter, oct } = scope.Score.pitch(n.step);
+            const { letter, oct } = ScoreRef.pitch(n.step);
             const key = 12 * (oct + 1) + [0, 2, 4, 5, 7, 9, 11]["CDEFGAB".indexOf(letter)] + alt;
             const last = notes.at(-1);
             if (link && last?.key === key) {
