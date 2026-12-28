@@ -223,3 +223,22 @@ test("Scales generator builds valid 12 major, 7 minor (natural/melodic), and arp
     }
   }
 });
+
+test("Score.musicXML preserves new-system breaks across dense 32nd-note bars", () => {
+  const dense32 = Array.from({ length: 32 }, (_, i) => ({ step: i % 7, len: 1.5 }));
+  const pg = {
+    piece: "Winter Dense",
+    key: -4,
+    meter: "4/4",
+    firstBar: 19,
+    rows: [
+      { key: -4, meter: "4/4", notes: dense32 },
+      { key: -4, meter: "4/4", notes: dense32.map((n) => ({ ...n })) },
+    ],
+  };
+  assert.ok(Score.measures(pg, pg.rows[0])[0].ok);
+  const xml = Score.musicXML([pg]);
+  assert.match(xml, /<measure number="19">/);
+  assert.match(xml, /<print new-system="yes"\/>/);
+  assert.match(xml, /<type>32nd<\/type>/);
+});

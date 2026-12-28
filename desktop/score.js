@@ -207,7 +207,7 @@
     return best;
   }
 
-  function parseMusicXML(xml, meta = {}) {
+  function parseMusicXMLPages(xml, meta = {}) {
     if (/<!ENTITY/i.test(xml)) throw Error("不支持包含外部实体的 XML");
     const clean = xml.replace(/^\uFEFF/, "").replace(/<!DOCTYPE\s+score-partwise[^>]*>/i, "");
     const parser = new DOMParser();
@@ -220,13 +220,21 @@
     if (!bars.length) throw Error("乐谱中没有小节");
 
     const textOf = (el, q) => el.querySelector(q)?.textContent?.trim();
+    const slicedBars = bars.slice(0, 400);
+    // Respect explicit system/page breaks from OMR/notation tools (keeps 1:1 alignment with original score lines!)
+    const hasExplicitSystems = slicedBars.some((b) =>
+      b.querySelector('print[new-system="yes"], print[new-page="yes"]')
+    );
+    const hasExplicitPages = slicedBars.some((b) => b.querySelector('print[new-page="yes"]'));
+
     const rows = [];
     let divisions = 1;
     let key = 0;
     let meter = "4/4";
     let r = null;
+    let pageBreakIdx = 0;
 
-    for (const bar of bars.slice(0, 400)) {
+    for (const bar of slicedBars) {
       const divStr = textOf(bar, "divisions");
       if (divStr && Number(divStr) > 0) divisions = Number(divStr);
       const fifthStr = textOf(bar, "fifths");
@@ -243,7 +251,9 @@
 
       const [num, den] = meter.split("/").map(Number);
       const measureTicks = (num * 48) / den;
-      const newSystem = !!bar.querySelector('print[new-system="yes"], print[new-page="yes"]');
+      const newPage = !!bar.querySelector('print[new-page="yes"]');
+      const newSystem = newPage || !!bar.querySelector('print[new-system="yes"]');
+      if (newPage && rows.length) pageBreakIdx++;
 
       // Collect primary voice notes only, skipping grace notes and collapsing chords to upper voice
       const rawNotes = Array.from(bar.querySelectorAll(":scope > note"));
@@ -265,7 +275,7 @@
         let tuple = Number(textOf(el, "actual-notes") || 0);
         if (tuple !== 3 && tuple !== 5) tuple = 0;
 
-        const rawTicks = (12 * durVal) / divisions * (tuple === 3 ? 1.5 : tuple === 5 ? 1.25 : 1);
+        const rawTicks = ((12 * durVal) / divisions) * (tuple === 3 ? 1.5 : tuple === 5 ? 1.25 : 1);
         const len = snapLength(rawTicks, isRest, meter);
 
         if (isRest) {
@@ -304,13 +314,31 @@
         barItems.push(noteObj);
       }
 
-      // If bar was empty or multi-measure rest, fill with one measure rest
       if (!barItems.length) {
         barItems.push({ step: 4, rest: true, len: snapLength(measureTicks, true, meter), tuple: 0, tie: false });
       }
 
-      if (!r || newSystem || r.key !== key || r.meter !== meter || r.count >= 4 || r.notes.length + barItems.length > 32) {
-        r = { key, meter, count: 0, notes: [], fit: [[100, 10]], l: 0, r: 800, g: 10, y: 100, done: !!meta.verified };
+      const shouldBreak =
+        !r ||
+        newSystem ||
+        r.key !== key ||
+        r.meter !== meter ||
+        (hasExplicitSystems ? r.count >= 12 : r.count >= 4 || r.notes.length + barItems.length > 44);
+
+      if (shouldBreak) {
+        r = {
+          key,
+          meter,
+          count: 0,
+          pageBreakIdx,
+          notes: [],
+          fit: [[100, 10]],
+          l: 0,
+          r: 800,
+          g: 10,
+          y: 100,
+          done: !!meta.verified,
+        };
         rows.push(r);
       }
       barItems.forEach((n, idx) => {
@@ -323,22 +351,91 @@
     const workTitle = textOf(doc, "work-title") || textOf(doc, "movement-title");
     const fallbackName = (meta.name || "导入乐谱").replace(/\.[^.]+$/, "");
     const piece = (workTitle && !/^(clean_|raw_|pdf_page_)/i.test(workTitle) ? workTitle : fallbackName).slice(0, 80);
+    const firstBarNum = Number(bars[0].getAttribute("number")) || 1;
+    const baseId = meta.id || "xml-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
 
-    return {
-      id: meta.id || "xml-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7),
-      name: meta.name || piece + ".musicxml",
-      piece,
-      digital: !meta.src,
-      src: meta.src || "",
-      w: meta.w || 800,
-      h: meta.h || 200,
-      key: rows[0].key,
-      meter: rows[0].meter,
-      rows,
-      firstBar: Number(bars[0].getAttribute("number")) || 1,
-      omrEngine: meta.omrEngine || "musicxml",
-    };
+    const srcPages = Array.isArray(meta.sourcePages) ? meta.sourcePages.filter((sp) => sp && sp.src) : [];
+    if (!srcPages.length) {
+      return [
+        {
+          id: baseId,
+          name: meta.name || piece + ".musicxml",
+          piece,
+          digital: !meta.src,
+          src: meta.src || "",
+          w: meta.w || 800,
+          h: meta.h || 200,
+          key: rows[0].key,
+          meter: rows[0].meter,
+          rows,
+          firstBar: firstBarNum,
+          omrEngine: meta.omrEngine || "musicxml",
+        },
+      ];
+    }
+
+    // Partition recognized rows onto their exact original source page(s) and attach per-system crop boxes!
+    const buckets = srcPages.map(() => []);
+    if (srcPages.length === 1) {
+      buckets[0] = rows;
+    } else if (hasExplicitPages && pageBreakIdx + 1 === srcPages.length) {
+      for (const row of rows) buckets[Math.min(srcPages.length - 1, row.pageBreakIdx)].push(row);
+    } else {
+      // Distribute by detected staff counts per page so every row lands on its real source image
+      const totalDetected = srcPages.reduce((s, sp) => s + Math.max(1, sp.systems?.length || 0), 0);
+      let cursor = 0;
+      srcPages.forEach((sp, pi) => {
+        const share =
+          pi === srcPages.length - 1
+            ? rows.length - cursor
+            : Math.max(1, Math.round((rows.length * Math.max(1, sp.systems?.length || 1)) / totalDetected));
+        buckets[pi] = rows.slice(cursor, cursor + share);
+        cursor += share;
+      });
+    }
+
+    let runningBar = firstBarNum;
+    const outPages = [];
+    srcPages.forEach((sp, pi) => {
+      const pRows = buckets[pi];
+      if (!pRows || !pRows.length) return;
+      const syss = Array.isArray(sp.systems) ? sp.systems : [];
+      pRows.forEach((row, ri) => {
+        if (syss.length === pRows.length) {
+          row.crop = { ...syss[ri] };
+        } else if (syss.length > 0) {
+          const mappedIdx = Math.min(syss.length - 1, Math.floor((ri * syss.length) / pRows.length));
+          row.crop = { ...syss[mappedIdx] };
+        } else {
+          // Proportional fallback band across the full page
+          const bandH = Math.max(80, Math.round(sp.h / pRows.length));
+          const y0 = Math.max(0, Math.min(sp.h - bandH, ri * bandH));
+          row.crop = { x: 0, y: y0, w: sp.w, h: bandH };
+        }
+      });
+      const pgObj = {
+        id: srcPages.length > 1 ? `${baseId}-p${pi + 1}` : baseId,
+        name: srcPages.length > 1 ? `${piece}-P${pi + 1}` : meta.name || piece + ".musicxml",
+        piece,
+        digital: false,
+        src: sp.src,
+        w: sp.w,
+        h: sp.h,
+        key: pRows[0].key,
+        meter: pRows[0].meter,
+        rows: pRows,
+        firstBar: runningBar,
+        omrEngine: meta.omrEngine || "homr",
+      };
+      runningBar += pRows.reduce((s, rItem) => s + measures(pgObj, rItem).length, 0);
+      outPages.push(pgObj);
+    });
+    return outPages;
   }
 
-  scope.Score = { KEYS, METERS, lengths, pitch, alter, abc, musicXML, measures, initRow, parseMusicXML };
+  function parseMusicXML(xml, meta = {}) {
+    return parseMusicXMLPages(xml, meta)[0];
+  }
+
+  scope.Score = { KEYS, METERS, lengths, pitch, alter, abc, musicXML, measures, initRow, parseMusicXML, parseMusicXMLPages };
 })(typeof module === "object" ? module.exports : window);

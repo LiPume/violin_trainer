@@ -149,8 +149,8 @@
             [paths addObject:outPath];
         }
 
-        NSString *xmlOut = [tmpDir stringByAppendingPathComponent:@"result.musicxml"];
-        NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:self.bridgeScript.path, @"--title", title, @"--output", xmlOut, @"--input", nil];
+        NSString *bundleOut = [tmpDir stringByAppendingPathComponent:@"result.json"];
+        NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:self.bridgeScript.path, @"--title", title, @"--bundle-output", bundleOut, @"--input", nil];
         [args addObjectsFromArray:paths];
 
         NSTask *task = [[NSTask alloc] init];
@@ -168,8 +168,8 @@
         NSError *launchErr = nil;
         if ([task launchAndReturnError:&launchErr]) {
             [task waitUntilExit];
-            if (task.terminationStatus == 0 && [NSFileManager.defaultManager fileExistsAtPath:xmlOut]) {
-                resultPayload = [NSString stringWithContentsOfFile:xmlOut encoding:NSUTF8StringEncoding error:nil] ?: @"";
+            if (task.terminationStatus == 0 && [NSFileManager.defaultManager fileExistsAtPath:bundleOut]) {
+                resultPayload = [NSString stringWithContentsOfFile:bundleOut encoding:NSUTF8StringEncoding error:nil] ?: @"";
                 ok = resultPayload.length > 0;
             } else {
                 NSData *errData = [errPipe.fileHandleForReading readDataToEndOfFile];

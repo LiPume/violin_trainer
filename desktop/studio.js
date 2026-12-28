@@ -67,7 +67,9 @@ window.removeAudio = removeAudio;
   let loop = null;
   let targets = [];
   let glyphs = [];
-  let editGlyphMap = []; // { pg, rowIdx, noteIdx, el, lineEl }
+  let editGlyphMap = []; // { pg, rowIdx, noteIdx, el, lineEl, spotEl }
+  const zoomedOrigRows = new Set();
+  const addSpotRows = new Set();
   let barSources = [];
   let fromBar = 1;
   let focusRows = null;
@@ -243,11 +245,13 @@ window.removeAudio = removeAudio;
     if (!et) return;
     document.querySelectorAll("#practiceScore .chosen").forEach((el) => el.classList.remove("chosen"));
     document.querySelectorAll("#practiceScore .editing-row").forEach((el) => el.classList.remove("editing-row"));
+    document.querySelectorAll("#practiceScore .spot.current").forEach((el) => el.classList.remove("current"));
     for (const item of editGlyphMap) {
       if (item.pg === et.pageRef && item.rowIdx === et.rowIdx) {
         item.lineEl.classList.add("editing-row");
         if (item.noteIdx === et.noteIdx) {
           item.el.classList.add("chosen");
+          item.spotEl?.classList.add("current");
         }
       }
     }
@@ -413,15 +417,21 @@ window.removeAudio = removeAudio;
     renderPageTabs();
 
     const mode = window.getSheetMode?.() || "practice";
+    const isEdit = mode === "edit";
+    const showInlineOrig = isEdit && window.isInlineOrigEnabled?.();
     const list = allRows();
     if (!list.length) return;
-    const scopeVal = mode === "edit" && focusRows ? "all" : $("scope").value;
+    const scopeVal = isEdit && focusRows ? "all" : $("scope").value;
     const selected = list.filter((o) =>
       mode === "practice" && focusRows
         ? o.start <= focusRows.end && o.end >= focusRows.start
         : scopeVal === "all" || o.pg === page
     );
     if (!selected.length) return;
+
+    const hasInlineOrigInView = showInlineOrig && selected.some((o) => !o.pg.digital && o.pg.src);
+    $("practiceScore").classList.toggle("is-editing", isEdit);
+    $("practiceScore").classList.toggle("with-inline-orig", hasInlineOrigInView);
 
     fromBar = mode === "practice" && focusRows ? focusRows.start : selected[0].start;
     const rowsForPlan = [];
@@ -448,15 +458,121 @@ window.removeAudio = removeAudio;
       const numTag = document.createElement("span");
       numTag.className = "staff-bar-num";
       numTag.textContent = String(lo);
+
+      const spotEls = new Map();
+      // In Edit Mode with original score image: show the original cropped staff strip right ABOVE each digital staff line!
+      if (showInlineOrig && !pg.digital && pg.src) {
+        line.classList.add("has-orig");
+        const rowUid = `${pg.id}#${rowIdx}`;
+        const b = window.sourceBox(pg, r);
+
+        const head = document.createElement("div");
+        head.className = "inline-orig-head";
+        const meta = document.createElement("div");
+        meta.className = "inline-orig-meta";
+        const barLabel = document.createElement("span");
+        barLabel.textContent = lo === hi ? `原谱对照 · 第 ${lo} 小节` : `原谱对照 · 第 ${lo}–${hi} 小节`;
+        meta.append(barLabel);
+
+        const badMsgs = [];
+        ms.forEach((m, mi) => {
+          if (!m.ok) {
+            const beatsDiff = Math.round((Math.abs(m.diff) / 12) * 100) / 100;
+            badMsgs.push(`第 ${lo + mi} 小节${m.diff < 0 ? "缺" : "多"} ${beatsDiff} 拍`);
+          }
+        });
+        const pill = document.createElement("span");
+        pill.className = "bar-check-pill " + (badMsgs.length ? "warn" : "ok");
+        pill.textContent = badMsgs.length ? "⚠ " + badMsgs.slice(0, 2).join(" · ") : "✓ 拍数准确";
+        meta.append(pill);
+
+        const tools = document.createElement("div");
+        tools.className = "btn-group";
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "btn xs ghost" + (addSpotRows.has(rowUid) ? " active" : "");
+        addBtn.textContent = addSpotRows.has(rowUid) ? "点击原图补音…" : "+ 原图补音";
+        const zoomBtn = document.createElement("button");
+        zoomBtn.type = "button";
+        zoomBtn.className = "btn xs ghost" + (zoomedOrigRows.has(rowUid) ? " active" : "");
+        zoomBtn.textContent = zoomedOrigRows.has(rowUid) ? "还原大小" : "🔍 放大";
+        tools.append(addBtn, zoomBtn);
+        head.append(meta, tools);
+
+        const scroller = document.createElement("div");
+        scroller.className = "inline-orig-scroll";
+        const box = document.createElement("div");
+        box.className =
+          "inline-orig-box" +
+          (zoomedOrigRows.has(rowUid) ? " zoomed" : "") +
+          (addSpotRows.has(rowUid) ? " add-spot" : "");
+        box.style.aspectRatio = `${b.w} / ${b.h}`;
+
+        const img = new Image();
+        img.src = pg.src;
+        img.alt = `第 ${lo}–${hi} 小节原谱`;
+        Object.assign(img.style, {
+          left: (-100 * b.x) / b.w + "%",
+          top: (-100 * b.y) / b.h + "%",
+          width: (100 * pg.w) / b.w + "%",
+        });
+
+        const spotsWrap = document.createElement("div");
+        spotsWrap.className = "inline-orig-spots";
+        r.notes.forEach((n, ni) => {
+          if (n.x == null || n.y == null) return;
+          const sp = document.createElement("span");
+          sp.className = "spot";
+          sp.style.left = ((n.x - b.x) / b.w) * 100 + "%";
+          sp.style.top = ((n.y - b.y) / b.h) * 100 + "%";
+          spotsWrap.append(sp);
+          spotEls.set(ni, sp);
+        });
+
+        box.append(img, spotsWrap);
+        scroller.append(box);
+
+        zoomBtn.onclick = (e) => {
+          e.stopPropagation();
+          if (zoomedOrigRows.has(rowUid)) zoomedOrigRows.delete(rowUid);
+          else zoomedOrigRows.add(rowUid);
+          const on = zoomedOrigRows.has(rowUid);
+          box.classList.toggle("zoomed", on);
+          zoomBtn.classList.toggle("active", on);
+          zoomBtn.textContent = on ? "还原大小" : "🔍 放大";
+        };
+        addBtn.onclick = (e) => {
+          e.stopPropagation();
+          if (addSpotRows.has(rowUid)) addSpotRows.delete(rowUid);
+          else {
+            addSpotRows.clear();
+            addSpotRows.add(rowUid);
+          }
+          const on = addSpotRows.has(rowUid);
+          box.classList.toggle("add-spot", on);
+          addBtn.classList.toggle("active", on);
+          addBtn.textContent = on ? "点击原图补音…" : "+ 原图补音";
+        };
+        box.onclick = (e) => {
+          const rect = box.getBoundingClientRect();
+          const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          const normY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+          const isAdd = addSpotRows.has(rowUid);
+          if (isAdd) addSpotRows.delete(rowUid);
+          window.handleInlineOrigClick?.(pg, rowIdx, b, normX, normY, isAdd);
+        };
+
+        line.append(head, scroller);
+      }
+
       const svgWrap = document.createElement("div");
       svgWrap.className = "staff-svg-wrap";
       line.append(numTag, svgWrap);
       $("practiceScore").append(line);
 
-      ABCJS.renderAbc(svgWrap, Score.abc(pg, nr), {
+      ABCJS.renderAbc(svgWrap, Score.abc(pg, nr).replace("X:1\n", "X:1\n%%stretchlast 1\n"), {
         responsive: "resize",
         add_classes: true,
-        stretchlast: true,
         paddingtop: 3,
         paddingbottom: 1,
         paddingleft: 6,
@@ -469,9 +585,9 @@ window.removeAudio = removeAudio;
       const lineGlyphs = Array.from(svgWrap.querySelectorAll("g.abcjs-note,g.abcjs-rest"));
       glyphs.push(...lineGlyphs);
 
-      if (mode === "edit") {
+      if (isEdit) {
         lineGlyphs.forEach((el, nIdx) => {
-          editGlyphMap.push({ pg, rowIdx, noteIdx: nIdx, el, lineEl: line });
+          editGlyphMap.push({ pg, rowIdx, noteIdx: nIdx, el, lineEl: line, spotEl: spotEls.get(nIdx) || null });
           el.onclick = () => window.selectEditNote?.(pg, rowIdx, nIdx, true);
         });
       }
@@ -527,6 +643,7 @@ window.removeAudio = removeAudio;
     const toBar = fromBar + barSources.length - 1;
     const keyStr = Score.KEYS[(page.key ?? 0) + 7] || "C";
     $("practicePieceTitle").textContent = page.piece;
+    $("practicePieceTitle").title = page.piece + "（点击可重命名）";
     $("sheetKeyMeter").textContent = `${keyStr} 调 · ${page.meter || "4/4"}`;
     $("practiceSubMeta").textContent = `第 ${fromBar}–${toBar} 小节 · ${targets.length} 音`;
     $("paperTitle").textContent = page.piece;
@@ -1023,9 +1140,16 @@ window.removeAudio = removeAudio;
     playNotePreview,
     highlightEditSelection,
     refresh: () => renderPractice(),
+    refreshPreserveScroll: () => {
+      const y = window.scrollY;
+      renderPractice(false);
+      window.scrollTo(0, y);
+    },
     onPageChanged: () => {
       session++;
       focusRows = null;
+      zoomedOrigRows.clear();
+      addSpotRows.clear();
       $("scope").lastElementChild.hidden = true;
       $("scope").value = "all";
       renderPractice();

@@ -11,8 +11,7 @@ let sheetMode = "practice"; // "practice" | "edit"
 let editTarget = { pageRef: null, rowIdx: 0, noteIdx: 0 };
 const undoStack = [];
 const redoStack = [];
-let addingSpot = false;
-let sourceZoom = 1;
+let showInlineOrig = localStorage.getItem("xy.editOrig") !== "0";
 let db = null;
 let timer = null;
 let aiOmrAvailable = false;
@@ -119,6 +118,28 @@ document.querySelectorAll(".seg-tab").forEach((tab) => {
 $("brandHome").onclick = () => switchView("library");
 $("backToLibrary").onclick = () => switchView("library");
 $("goScalesFromEmpty").onclick = () => switchView("scales");
+$("practicePieceTitle").onclick = () => {
+  if (!page) return;
+  const next = prompt("重命名曲目：", page.piece);
+  if (!next || !next.trim() || next.trim() === page.piece) return;
+  const oldName = page.piece;
+  const newName = next.trim().slice(0, 80);
+  for (const pg of piecePages(oldName)) {
+    pg.piece = newName;
+    save(pg);
+  }
+  if (libMeta.pieceFolder[oldName]) {
+    libMeta.pieceFolder[newName] = libMeta.pieceFolder[oldName];
+    delete libMeta.pieceFolder[oldName];
+  }
+  if (libMeta.starred[oldName]) {
+    libMeta.starred[newName] = libMeta.starred[oldName];
+    delete libMeta.starred[oldName];
+  }
+  saveMeta();
+  window.PracticeStudio?.refreshPreserveScroll?.();
+  toast(`已重命名为「${newName}」`);
+};
 
 // ==================== IndexedDB Persistence ====================
 function loadDB() {
@@ -416,10 +437,7 @@ function setSheetMode(mode, rerender = true) {
   $("modeEditBtn").classList.toggle("active", mode === "edit");
   $("practiceToolbar").hidden = mode !== "practice";
   $("editToolbar").hidden = mode !== "edit";
-  if (mode === "practice") {
-    $("editSourceDrawer").hidden = true;
-    addingSpot = false;
-  } else {
+  if (mode === "edit") {
     window.PracticeStudio?.stopActiveAudio?.();
     if (!editTarget.pageRef || editTarget.pageRef.piece !== page?.piece) {
       editTarget = { pageRef: page, rowIdx: 0, noteIdx: 0 };
@@ -430,6 +448,7 @@ function setSheetMode(mode, rerender = true) {
 }
 window.getSheetMode = () => sheetMode;
 window.getEditTarget = () => editTarget;
+window.isInlineOrigEnabled = () => showInlineOrig;
 
 $("modePracticeBtn").onclick = () => setSheetMode("practice");
 $("modeEditBtn").onclick = () => setSheetMode("edit");
@@ -470,9 +489,8 @@ function applyEdit(mutator) {
   r.done = false;
   mutator(activeEditNote(), r, pg);
   save(pg);
-  window.PracticeStudio?.refresh?.();
+  window.PracticeStudio?.refreshPreserveScroll?.();
   syncEditControls();
-  renderEditSourceDrawer();
 }
 
 function selectEditNote(pg, rIdx, nIdx, previewSound = true) {
@@ -483,7 +501,6 @@ function selectEditNote(pg, rIdx, nIdx, previewSound = true) {
   page = pg;
   syncEditControls();
   window.PracticeStudio?.highlightEditSelection?.();
-  renderEditSourceDrawer();
   if (previewSound) {
     const n = r.notes[clamped];
     if (n && !n.rest) {
@@ -536,7 +553,10 @@ function syncEditControls() {
   const n = activeEditNote();
   $("edUndo").disabled = !undoStack.length;
   $("edRedo").disabled = !redoStack.length;
-  $("edShowOrigBtn").hidden = !pg || pg.digital || !pg.src;
+  const hasAnyOrig = piecePages().some((p) => !p.digital && p.src);
+  $("edShowOrigBtn").hidden = !hasAnyOrig;
+  $("edShowOrigBtn").textContent = showInlineOrig ? "🖼 逐行原谱：开" : "🖼 逐行原谱：关";
+  $("edShowOrigBtn").classList.toggle("active", showInlineOrig);
   if (!pg || !r) return;
 
   $("edKey").value = r.key ?? pg.key ?? 0;
@@ -659,9 +679,8 @@ function runUndo() {
   Object.assign(pg, { rows: s.rows, key: s.key, meter: s.meter });
   editTarget = { pageRef: pg, rowIdx: s.rowIdx, noteIdx: s.noteIdx };
   save(pg);
-  window.PracticeStudio?.refresh?.();
+  window.PracticeStudio?.refreshPreserveScroll?.();
   syncEditControls();
-  renderEditSourceDrawer();
 }
 
 function runRedo() {
@@ -680,9 +699,8 @@ function runRedo() {
   Object.assign(pg, { rows: s.rows, key: s.key, meter: s.meter });
   editTarget = { pageRef: pg, rowIdx: s.rowIdx, noteIdx: s.noteIdx };
   save(pg);
-  window.PracticeStudio?.refresh?.();
+  window.PracticeStudio?.refreshPreserveScroll?.();
   syncEditControls();
-  renderEditSourceDrawer();
 }
 $("edUndo").onclick = runUndo;
 $("edRedo").onclick = runRedo;
@@ -751,92 +769,76 @@ document.addEventListener("keydown", (e) => {
   if (k.toLowerCase() === "i" || k === " ") { e.preventDefault(); $("edInsertAfter").click(); return; }
 });
 
-// Collapsible original image drawer in Edit Mode
+// Unified per-row original score crop box (supports both homr auto-detected `r.crop` and offline/personal `r.fit`)
 function sourceBox(p, r) {
+  if (r.crop && r.crop.w > 0 && r.crop.h > 0) return r.crop;
   const x = Math.max(0, r.l - r.g);
   const right = Math.min(p.w, r.r + r.g);
   const y = Math.max(0, Math.min(...r.fit.map((a) => a[0])) - 9.7 * r.g);
   const bottom = Math.min(p.h, Math.max(...r.fit.map((a) => a[0])) + 6.1 * r.g);
-  return { x, y, w: right - x, h: bottom - y };
+  return { x, y, w: Math.max(1, right - x), h: Math.max(1, bottom - y) };
 }
 window.sourceBox = sourceBox;
 
-function renderEditSourceDrawer() {
-  const drawer = $("editSourceDrawer");
-  const pg = activeEditPage();
-  const r = activeEditRow();
-  if (drawer.hidden || !pg || pg.digital || !pg.src || !r) return;
-  $("editSourceRowLabel").textContent = `原谱对照 · 第 ${editTarget.rowIdx + 1} 行`;
-  const b = sourceBox(pg, r);
-  $("edImage").src = pg.src;
-  Object.assign($("edSource").style, { aspectRatio: b.w + "/" + b.h, width: sourceZoom * 100 + "%" });
-  Object.assign($("edImage").style, {
-    left: (-b.x / b.w) * 100 + "%",
-    top: (-b.y / b.h) * 100 + "%",
-    width: (100 * pg.w) / b.w + "%",
-  });
-  $("edSource").classList.toggle("add", addingSpot);
-  $("edAddSpot").classList.toggle("active", addingSpot);
-  $("edSpotHint").textContent = addingSpot ? "在原图空白处点击插入遗漏音符" : "点击原图音符快速选中";
-  $("edSourceZoom").textContent = sourceZoom === 1 ? "放大" : "还原";
-  $("edSpots").replaceChildren();
-  r.notes.forEach((n, i) => {
-    if (n.x == null || n.y == null) return;
-    const m = document.createElement("span");
-    m.className = "spot" + (i === editTarget.noteIdx ? " current" : "");
-    m.style.left = ((n.x - b.x) / b.w) * 100 + "%";
-    m.style.top = ((n.y - b.y) / b.h) * 100 + "%";
-    $("edSpots").append(m);
-  });
-}
-
 $("edShowOrigBtn").onclick = () => {
-  $("editSourceDrawer").hidden = !$("editSourceDrawer").hidden;
-  renderEditSourceDrawer();
+  showInlineOrig = !showInlineOrig;
+  localStorage.setItem("xy.editOrig", showInlineOrig ? "1" : "0");
+  syncEditControls();
+  window.PracticeStudio?.refreshPreserveScroll?.();
 };
-$("edCloseSource").onclick = () => {
-  $("editSourceDrawer").hidden = true;
-  addingSpot = false;
-};
-$("edAddSpot").onclick = () => {
-  addingSpot = !addingSpot;
-  renderEditSourceDrawer();
-};
-$("edSourceZoom").onclick = () => {
-  sourceZoom = sourceZoom === 1 ? 1.65 : 1;
-  renderEditSourceDrawer();
-};
-$("edSource").onclick = (e) => {
-  const pg = activeEditPage();
-  const r = activeEditRow();
-  if (!pg || !r) return;
-  const b = sourceBox(pg, r);
-  const rect = $("edSource").getBoundingClientRect();
-  const x = b.x + ((e.clientX - rect.left) * b.w) / rect.width;
-  const y = b.y + ((e.clientY - rect.top) * b.h) / rect.height;
-  if (!addingSpot) {
-    let bestD = Infinity;
+
+// Handle click on any inline original score strip in Edit Mode (jump to nearest note or insert missing note)
+window.handleInlineOrigClick = function (pg, rIdx, box, normX, normY, isAddSpot) {
+  const r = pg?.rows?.[rIdx];
+  if (!r) return;
+  const x = box.x + normX * box.w;
+  const y = box.y + normY * box.h;
+  const hasCoords = r.notes.some((n) => n.x != null && n.y != null);
+
+  if (!isAddSpot) {
     let idx = 0;
-    r.notes.forEach((n, i) => {
-      if (n.x == null || n.y == null) return;
-      const d = Math.hypot(n.x - x, n.y - y);
-      if (d < bestD) { bestD = d; idx = i; }
-    });
-    selectEditNote(pg, editTarget.rowIdx, idx);
+    if (hasCoords) {
+      let bestD = Infinity;
+      r.notes.forEach((n, i) => {
+        if (n.x == null || n.y == null) return;
+        const d = Math.hypot(n.x - x, n.y - y);
+        if (d < bestD) { bestD = d; idx = i; }
+      });
+    } else if (r.notes.length) {
+      // Proportional horizontal estimate past clef/key signature (~9% left margin)
+      const frac = Math.max(0, Math.min(1, (normX - 0.09) / 0.89));
+      idx = Math.min(r.notes.length - 1, Math.round(frac * (r.notes.length - 1)));
+    }
+    selectEditNote(pg, rIdx, idx, true);
     return;
   }
-  const t = (x - r.mid) / r.dx + 6;
-  const i = Math.max(0, Math.min(11, Math.floor(t)));
-  const u = t - i;
-  const [cy, g] = r.fit[i].map((v, k) => v * (1 - u) + r.fit[i + 1][k] * u);
-  const step = Math.max(-10, Math.min(24, Math.round(4 - (2 * (y - cy)) / g)));
-  applyEdit((cur, row) => {
-    const n = { step, len: cur?.len === 60 ? 12 : cur?.len || 12, x, y };
-    row.notes.push(n);
-    row.notes.sort((a, b) => (a.x ?? 0) - (b.x ?? 0));
-    editTarget.noteIdx = row.notes.indexOf(n);
-    addingSpot = false;
-  });
+
+  // Insert a note at clicked position
+  editTarget = { pageRef: pg, rowIdx: rIdx, noteIdx: Math.min(editTarget.noteIdx, Math.max(0, r.notes.length - 1)) };
+  page = pg;
+  if (r.fit && r.fit.length >= 13 && r.dx) {
+    const t = (x - r.mid) / r.dx + 6;
+    const i = Math.max(0, Math.min(11, Math.floor(t)));
+    const u = t - i;
+    const [cy, g] = r.fit[i].map((v, k) => v * (1 - u) + r.fit[i + 1][k] * u);
+    const step = Math.max(-10, Math.min(24, Math.round(4 - (2 * (y - cy)) / g)));
+    applyEdit((cur, row) => {
+      const n = { step, len: cur?.len === 60 ? 12 : cur?.len || 12, x, y };
+      row.notes.push(n);
+      row.notes.sort((a, b) => (a.x ?? 0) - (b.x ?? 0));
+      editTarget.noteIdx = row.notes.indexOf(n);
+    });
+  } else {
+    const frac = Math.max(0, Math.min(1, (normX - 0.09) / 0.89));
+    const pos = Math.min(r.notes.length, Math.round(frac * r.notes.length));
+    const refNote = r.notes[Math.max(0, pos - 1)] || r.notes[0];
+    applyEdit((_, row) => {
+      const n = { step: refNote?.step ?? 4, len: refNote?.len && refNote.len !== 60 ? refNote.len : 12, rest: false, tuple: 0, tie: false };
+      row.notes.splice(pos, 0, n);
+      editTarget.noteIdx = pos;
+    });
+  }
+  toast("已插入新音符，可按 A–G / 1–6 微调", 2200);
 };
 
 // ==================== Export MusicXML ====================
@@ -954,19 +956,25 @@ async function recognizeWithHomr(filesList, title) {
   }
   if (window.webkit?.messageHandlers?.omrRecognize) {
     const id = omrCallSeq++;
-    return new Promise((resolve, reject) => {
+    const rawPayload = await new Promise((resolve, reject) => {
       pendingOmrCalls.set(id, { resolve, reject });
       window.webkit.messageHandlers.omrRecognize.postMessage({ id, title, files: payloadFiles });
     });
+    if (typeof rawPayload === "string" && rawPayload.trim().startsWith("{")) {
+      const parsed = JSON.parse(rawPayload);
+      if (!parsed.musicxml) throw new Error(parsed.error || "AI 识谱失败");
+      return { musicxml: parsed.musicxml, pages: parsed.pages || [] };
+    }
+    return { musicxml: String(rawPayload || ""), pages: [] };
   }
   const resp = await fetch("http://127.0.0.1:8766/api/omr/recognize", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title, files: payloadFiles }),
+    body: JSON.stringify({ title, files: payloadFiles, includePages: true }),
   });
   const json = await resp.json();
   if (!resp.ok || !json.ok || !json.musicxml) throw new Error(json.error || "AI 识谱失败");
-  return json.musicxml;
+  return { musicxml: json.musicxml, pages: json.pages || [] };
 }
 
 async function importImageOffline(file) {
@@ -1033,10 +1041,15 @@ async function importFiles(files) {
     if (!wantAi) { toast("PDF 导入请启用 AI 识谱（Mac 应用自动就绪）", 4200); fail++; continue; }
     try {
       const title = pdf.name.replace(/\.pdf$/i, "");
-      toast(`正在用 homr AI 识别 PDF：${title}（约 7 秒）…`, 15000);
-      const xml = await recognizeWithHomr([pdf], title);
-      const item = Score.parseMusicXML(xml, { id: "homr-pdf-" + pdf.name + Date.now(), name: pdf.name, omrEngine: "homr" });
-      pages.push(item); save(item); first ??= item;
+      toast(`正在用 homr AI 识别 PDF：${title}（约 7–12 秒）…`, 18000);
+      const bundle = await recognizeWithHomr([pdf], title);
+      const imported = Score.parseMusicXMLPages(bundle.musicxml, {
+        id: "homr-pdf-" + pdf.name + "-" + Date.now(),
+        name: pdf.name,
+        omrEngine: "homr",
+        sourcePages: bundle.pages,
+      });
+      for (const item of imported) { pages.push(item); save(item); first ??= item; }
     } catch (e) { toast("PDF 识别失败：" + e.message, 4200); fail++; }
   }
 
@@ -1052,9 +1065,14 @@ async function importFiles(files) {
       for (const [piece, list] of groups.entries()) {
         try {
           toast(`正在用 homr AI 识谱：${piece}（${list.length} 页）…`, 25000);
-          const xml = await recognizeWithHomr(list, piece);
-          const item = Score.parseMusicXML(xml, { id: "homr-img-" + piece + "-" + Date.now(), name: list[0].name, omrEngine: "homr" });
-          pages.push(item); save(item); first ??= item;
+          const bundle = await recognizeWithHomr(list, piece);
+          const imported = Score.parseMusicXMLPages(bundle.musicxml, {
+            id: "homr-img-" + piece + "-" + Date.now(),
+            name: list[0].name,
+            omrEngine: "homr",
+            sourcePages: bundle.pages,
+          });
+          for (const item of imported) { pages.push(item); save(item); first ??= item; }
         } catch {
           for (const f of list) {
             const p = await importImageOffline(f);
@@ -1077,7 +1095,16 @@ async function importFiles(files) {
     }
     renderLibraryView();
     openPiece(first, "practice");
-    toast(`已收藏并打开「${first.piece}」`);
+    const badBars = piecePages(first.piece).reduce(
+      (sum, pg) => sum + pg.rows.reduce((s, r) => s + Score.measures(pg, r).filter((m) => !m.ok).length, 0),
+      0
+    );
+    toast(
+      badBars
+        ? `已识别「${first.piece}」（有 ${badBars} 个小节拍数待校对，点「编辑谱面」可逐行对照原谱秒修）`
+        : `已识别并收藏「${first.piece}」，全部小节拍数准确！`,
+      4800
+    );
   } else if (fail) {
     toast(`有 ${fail} 份文件未能识别，请确认格式或开启 AI 识谱`);
   }

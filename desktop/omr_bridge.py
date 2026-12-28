@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 """
-弦音 (Violin Trainer 2.0) — 开源高精度 OMR 识谱桥接器 (基于 homr UNet + Polyphonic-TrOMR).
+弦音 (Violin Trainer 2.1+) — 开源高精度 OMR 识谱桥接器 (基于 homr UNet + Polyphonic-TrOMR).
 
-支持两种工作模式:
+支持工作模式:
   1. CLI 单次/多页识别 (供 macOS 应用直接调用):
      python3 omr_bridge.py --input page1.jpg page2.jpg --output out.musicxml
-     python3 omr_bridge.py --input score.pdf --output out.musicxml
+     python3 omr_bridge.py --input score.pdf --bundle-output out.json
 
   2. 本地 / 局域网轻量 HTTP 服务 (供电脑浏览器版和 Android 手机拍照/PDF 识别调用):
      python3 omr_bridge.py --serve --host 0.0.0.0 --port 8766
 
 核心增强:
-  - 自动去除红/蓝/绿/紫等彩色手写指法与弓法标注 (保留纯黑白乐谱印刷墨迹), 实测将含大量手写标记的
-    《千本樱》识别准确率提升至 99.3%, 《Snow Waltz》与《碟中谍》达 100%, 《寻一页星光》PDF 达 96.2%.
+  - 自动去除红/蓝/绿/紫等彩色手写指法与弓法标注 (保留纯黑白乐谱印刷墨迹), 实测高难度谱准确率 96.2%–100%.
   - 自动渲染 PDF (支持 1-20 页) 为高清 PNG 后合并识别为单一标准 MusicXML.
+  - 自动提取每一页压缩原图与每一行五线谱精确像素裁剪框 (systems: [{x,y,w,h}]),
+    供桌面端编辑模式实现「一行原谱截图 + 一行电子谱」逐行上下精准对照!
 """
 
 import argparse
 import base64
+import io
 import json
 import os
 import shutil
@@ -56,38 +58,174 @@ def find_homr_bin():
     return None
 
 
-def clean_colored_handwriting(src_path: Path, dst_path: Path) -> Path:
-    """Remove saturated colored pen markings (blue/red/green/purple fingerings & bowings) while preserving black ink."""
-    try:
-        from PIL import Image
-        import numpy as np
+# Standalone helper executed either directly (when Pillow+numpy are installed)
+# or via `uv run --with pillow --with numpy` when system python3 lacks them.
+PREP_AND_DETECT_SCRIPT = r"""
+import base64
+import io
+import json
+import sys
+from pathlib import Path
+from PIL import Image
+import numpy as np
 
-        img = Image.open(src_path).convert("RGB")
-        # Resize extreme photos down to ~2200px max dimension for optimal homr speed & accuracy
+
+def detect_systems(gray: np.ndarray):
+    h, w = gray.shape
+    ink = gray < 185
+    row_density = ink.mean(axis=1)
+
+    # Staff lines are crisp dark horizontal runs spanning >= 30% of page width
+    # First estimate dynamic threshold from top 99th percentile
+    peak_ref = float(np.percentile(row_density, 99.5)) if h > 50 else 0.0
+    thr = max(0.24, min(0.42, peak_ref * 0.52))
+    is_line = row_density >= thr
+
+    # Group contiguous dark rows into line centers
+    lines = []
+    y = 0
+    while y < h:
+        if is_line[y]:
+            y0 = y
+            while y < h and is_line[y]:
+                y += 1
+            if y - y0 <= max(8, int(h * 0.008)):
+                lines.append(0.5 * (y0 + y - 1))
+        else:
+            y += 1
+
+    # Cluster line centers into 5-line staves (gaps roughly equal, 4..36 px)
+    staves = []
+    if len(lines) >= 5:
+        diffs = np.diff(lines)
+        valid_diffs = diffs[(diffs >= 4.0) & (diffs <= max(36.0, h * 0.025))]
+        est_g = float(np.median(valid_diffs)) if len(valid_diffs) >= 4 else max(6.0, h / 180.0)
+
+        groups = [[lines[0]]]
+        for lv in lines[1:]:
+            if lv - groups[-1][-1] <= est_g * 2.25:
+                groups[-1].append(lv)
+            else:
+                groups.append([lv])
+
+        for grp in groups:
+            if len(grp) >= 4:
+                # If a ledger line or beam accidentally merged on top/bottom, trim to best 5 evenly spaced lines
+                if len(grp) > 5:
+                    best_sub = grp[:5]
+                    best_var = 1e9
+                    for start in range(len(grp) - 4):
+                        sub = grp[start : start + 5]
+                        ds = np.diff(sub)
+                        var = float(np.std(ds) + abs(np.mean(ds) - est_g))
+                        if var < best_var:
+                            best_var = var
+                            best_sub = sub
+                    grp = best_sub
+                top_l = float(grp[0])
+                bot_l = float(grp[-1])
+                g = max(4.0, (bot_l - top_l) / max(1, len(grp) - 1))
+                staves.append((top_l, bot_l, g))
+
+    # Build generous non-clipping crop boxes around each detected staff
+    boxes = []
+    for idx, (top_l, bot_l, g) in enumerate(staves):
+        prev_bot = staves[idx - 1][1] if idx > 0 else 0.0
+        next_top = staves[idx + 1][0] if idx + 1 < len(staves) else float(h)
+
+        # Extend upward enough for bar numbers, high ledger lines (F6/G6), fingerings & slurs
+        up_limit = (prev_bot + top_l) * 0.5 if idx > 0 else max(0.0, top_l - 7.5 * g)
+        dn_limit = (bot_l + next_top) * 0.5 if idx + 1 < len(staves) else min(float(h), bot_l + 6.5 * g)
+
+        y0 = int(max(0, min(top_l - 4.2 * g, max(up_limit, top_l - 8.0 * g))))
+        y1 = int(min(h, max(bot_l + 3.6 * g, min(dn_limit, bot_l + 6.8 * g))))
+
+        # Horizontal extent from ink inside the band
+        band_col = ink[y0:y1, :].any(axis=0)
+        xs = np.where(band_col)[0]
+        if len(xs) > 10:
+            x0 = int(max(0, xs[0] - max(16, int(2.2 * g))))
+            x1 = int(min(w, xs[-1] + max(16, int(2.2 * g))))
+        else:
+            x0, x1 = 0, w
+
+        boxes.append({
+            "x": x0,
+            "y": y0,
+            "w": max(1, x1 - x0),
+            "h": max(1, y1 - y0),
+            "top": round(top_l, 1),
+            "bot": round(bot_l, 1),
+            "g": round(g, 2),
+        })
+    return boxes
+
+
+out_dir = Path(sys.argv[1])
+meta_out = Path(sys.argv[2])
+pages_meta = []
+LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
+
+for idx, p_str in enumerate(sys.argv[3:], 1):
+    img = Image.open(p_str).convert("RGB")
+    w, h = img.size
+    m = max(w, h)
+    if m > 2400:
+        s = 2400.0 / m
+        img = img.resize((int(w * s), int(h * s)), LANCZOS)
         w, h = img.size
-        max_dim = max(w, h)
-        if max_dim > 2400:
-            scale = 2400.0 / max_dim
-            img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
-        arr = np.array(img)
-        hi = arr.max(axis=2).astype(np.int16)
-        lo = arr.min(axis=2).astype(np.int16)
-        # Colored ink has large RGB channel spread; printed staff/notes are neutral grayscale.
-        colored_mask = (hi - lo) > 36
-        if colored_mask.any():
-            arr[colored_mask] = 255
-        Image.fromarray(arr).save(dst_path, format="PNG")
-        return dst_path
-    except Exception:
-        # Fallback: copy as-is if Pillow/numpy not available in caller python
-        shutil.copy2(src_path, dst_path)
-        return dst_path
+
+    # Keep original (with user pencil/pen markings!) as compact JPEG for visual reference in Edit Mode
+    ref_img = img
+    ref_w, ref_h = w, h
+    ref_scale = 1.0
+    if max(w, h) > 1500:
+        ref_scale = 1500.0 / max(w, h)
+        ref_w, ref_h = int(w * ref_scale), int(h * ref_scale)
+        ref_img = img.resize((ref_w, ref_h), LANCZOS)
+    buf = io.BytesIO()
+    ref_img.save(buf, format="JPEG", quality=82, optimize=True)
+    src_data = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    # Remove colored handwriting for cleaner homr recognition & staff line projection
+    arr = np.array(img)
+    hi = arr.max(axis=2).astype(np.int16)
+    lo = arr.min(axis=2).astype(np.int16)
+    mask = (hi - lo) > 36
+    if mask.any():
+        arr[mask] = 255
+    clean_img = Image.fromarray(arr)
+    clean_path = out_dir / f"clean_{idx:03d}.png"
+    clean_img.save(clean_path, format="PNG")
+
+    gray = np.array(clean_img.convert("L"))
+    raw_boxes = detect_systems(gray)
+    # Map crop boxes to the stored reference image coordinates
+    scaled_boxes = [
+        {
+            "x": int(round(b["x"] * ref_scale)),
+            "y": int(round(b["y"] * ref_scale)),
+            "w": int(round(b["w"] * ref_scale)),
+            "h": int(round(b["h"] * ref_scale)),
+            "g": round(b["g"] * ref_scale, 2),
+        }
+        for b in raw_boxes
+    ]
+    pages_meta.append({
+        "cleanPath": str(clean_path),
+        "w": ref_w,
+        "h": ref_h,
+        "src": src_data,
+        "systems": scaled_boxes,
+    })
+
+meta_out.write_text(json.dumps(pages_meta, ensure_ascii=False), encoding="utf-8")
+"""
 
 
 def render_pdf_pages(pdf_path: Path, work_dir: Path, max_pages: int = 20) -> list[Path]:
     """Render PDF pages to crisp high-res PNGs using pypdfium2 or macOS swift/PDFKit."""
     out_pages: list[Path] = []
-    # Try pypdfium2 first
     try:
         import pypdfium2 as pdfium
 
@@ -107,7 +245,6 @@ def render_pdf_pages(pdf_path: Path, work_dir: Path, max_pages: int = 20) -> lis
     except Exception:
         pass
 
-    # Fallback on macOS: native Swift + PDFKit (pass paths via argv to handle any Unicode path safely)
     if sys.platform == "darwin" and shutil.which("swift"):
         swift_code = """
 import Foundation
@@ -144,53 +281,35 @@ for i in 0..<count {
     raise RuntimeError("无法渲染 PDF 文件，请确认 PDF 未加密且未损坏。")
 
 
-def preprocess_with_uv_if_needed(raw_images: list[Path], work_dir: Path, uv_bin: str | None) -> list[Path]:
-    """Run colored handwriting removal cleanly even if system Python lacks Pillow."""
+def preprocess_and_detect(raw_images: list[Path], work_dir: Path, uv_bin: str | None) -> tuple[list[Path], list[dict]]:
+    """Clean colored handwriting, build reference JPEGs, and detect staff system crop boxes."""
+    meta_file = work_dir / "pages_meta.json"
+    use_current = False
     try:
         import PIL  # noqa: F401
         import numpy  # noqa: F401
-
-        cleaned = []
-        for idx, img in enumerate(raw_images):
-            cleaned.append(clean_colored_handwriting(img, work_dir / f"clean_{idx + 1:03d}.png"))
-        return cleaned
+        use_current = True
     except ImportError:
-        if not uv_bin:
-            return raw_images
-        script = """
-import sys
-from pathlib import Path
-from PIL import Image
-import numpy as np
-out_dir = Path(sys.argv[1])
-for idx, p in enumerate(sys.argv[2:], 1):
-    img = Image.open(p).convert("RGB")
-    w, h = img.size
-    m = max(w, h)
-    if m > 2400:
-        s = 2400.0 / m
-        img = img.resize((int(w*s), int(h*s)), Image.Resampling.LANCZOS)
-    arr = np.array(img)
-    hi = arr.max(axis=2).astype(np.int16)
-    lo = arr.min(axis=2).astype(np.int16)
-    mask = (hi - lo) > 36
-    if mask.any():
-        arr[mask] = 255
-    Image.fromarray(arr).save(out_dir / f"clean_{idx:03d}.png", format="PNG")
-"""
-        res = subprocess.run(
-            [uv_bin, "run", "--python", "3.12", "--with", "pillow", "--with", "numpy", "python", "-", str(work_dir), *[str(p) for p in raw_images]],
-            input=script.encode("utf-8"),
-            capture_output=True,
-        )
-        if res.returncode == 0:
-            found = sorted(work_dir.glob("clean_*.png"))
-            if len(found) == len(raw_images):
-                return found
-        return raw_images
+        use_current = False
+
+    candidates_cmd = []
+    if use_current:
+        candidates_cmd.append([sys.executable, "-", str(work_dir), str(meta_file), *[str(p) for p in raw_images]])
+    if uv_bin:
+        candidates_cmd.append([uv_bin, "run", "--python", "3.12", "--with", "pillow", "--with", "numpy", "python", "-", str(work_dir), str(meta_file), *[str(p) for p in raw_images]])
+
+    for cmd in candidates_cmd:
+        res = subprocess.run(cmd, input=PREP_AND_DETECT_SCRIPT.encode("utf-8"), capture_output=True)
+        if res.returncode == 0 and meta_file.exists():
+            entries = json.loads(meta_file.read_text(encoding="utf-8"))
+            cleaned = [Path(e["cleanPath"]) for e in entries]
+            pages_meta = [{"w": e["w"], "h": e["h"], "src": e["src"], "systems": e["systems"]} for e in entries]
+            return cleaned, pages_meta
+
+    return raw_images, []
 
 
-def run_homr(input_paths: list[Path], title: str | None = None) -> str:
+def run_homr_bundle(input_paths: list[Path], title: str | None = None) -> dict:
     uv_bin = find_uv()
     homr_bin = find_homr_bin()
     if not uv_bin and not homr_bin:
@@ -211,7 +330,7 @@ def run_homr(input_paths: list[Path], title: str | None = None) -> str:
         if not raw_images:
             raise RuntimeError("未找到可识别的谱图页面。")
 
-        cleaned_images = preprocess_with_uv_if_needed(raw_images, work_dir, uv_bin)
+        cleaned_images, pages_meta = preprocess_and_detect(raw_images, work_dir, uv_bin)
 
         if homr_bin:
             cmd = [homr_bin, *[str(p) for p in cleaned_images]]
@@ -234,7 +353,6 @@ def run_homr(input_paths: list[Path], title: str | None = None) -> str:
 
         xml_text = first_xml.read_text(encoding="utf-8")
 
-        # Normalize title if caller provided a clean filename and homr didn't detect one
         if title:
             try:
                 root = ET.fromstring(xml_text)
@@ -252,7 +370,17 @@ def run_homr(input_paths: list[Path], title: str | None = None) -> str:
                     xml_text = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
             except Exception:
                 pass
-        return xml_text
+
+        return {
+            "ok": True,
+            "engine": "homr",
+            "musicxml": xml_text,
+            "pages": pages_meta,
+        }
+
+
+def run_homr(input_paths: list[Path], title: str | None = None) -> str:
+    return run_homr_bundle(input_paths, title=title)["musicxml"]
 
 
 def local_lan_ip() -> str:
@@ -313,9 +441,11 @@ def create_handler():
                     tmp_dir = Path(tmp)
                     files: list[Path] = []
                     title = None
+                    include_pages = True
                     if "application/json" in ctype:
                         data = json.loads(raw.decode("utf-8"))
                         title = data.get("title")
+                        include_pages = data.get("includePages", True)
                         items = data.get("files") or [{"name": data.get("name", "sheet.png"), "data": data.get("data", "")}]
                         for idx, item in enumerate(items):
                             fname = os.path.basename(item.get("name") or f"page_{idx + 1}.png")
@@ -327,7 +457,8 @@ def create_handler():
                             out.write_bytes(base64.b64decode(b64))
                             files.append(out)
                     else:
-                        # Raw binary upload with X-Filename header (simple for Android HttpURLConnection)
+                        # Raw binary upload from Android mobile client (doesn't need base64 page thumbnails)
+                        include_pages = False
                         fname = self.headers.get("X-Filename", "sheet.png")
                         ext = Path(fname).suffix.lower() or ".png"
                         title = Path(fname).stem
@@ -335,8 +466,10 @@ def create_handler():
                         out.write_bytes(raw)
                         files.append(out)
 
-                    xml_text = run_homr(files, title=title)
-                    self._json(200, {"ok": True, "engine": "homr", "musicxml": xml_text})
+                    bundle = run_homr_bundle(files, title=title)
+                    if not include_pages:
+                        bundle = {"ok": True, "engine": "homr", "musicxml": bundle["musicxml"]}
+                    self._json(200, bundle)
             except Exception as e:
                 self._json(500, {"ok": False, "error": str(e)})
 
@@ -349,7 +482,8 @@ def create_handler():
 def main():
     parser = argparse.ArgumentParser(description="弦音 OMR 识谱桥接器 (homr)")
     parser.add_argument("--input", nargs="+", help="输入谱图或 PDF 路径")
-    parser.add_argument("--output", help="输出 MusicXML 路径（省略则打印到 stdout）")
+    parser.add_argument("--output", help="输出 MusicXML 路径")
+    parser.add_argument("--bundle-output", help="输出包含 MusicXML + 每页原图与行裁剪框的 JSON 文件路径")
     parser.add_argument("--title", help="曲名")
     parser.add_argument("--check", action="store_true", help="检查本机 homr/uv 环境是否就绪")
     parser.add_argument("--serve", action="store_true", help="启动轻量 HTTP OMR 服务")
@@ -377,11 +511,13 @@ def main():
 
     paths = [Path(p).resolve() for p in args.input]
     title = args.title or paths[0].stem
-    xml_text = run_homr(paths, title=title)
-    if args.output:
-        Path(args.output).write_text(xml_text, encoding="utf-8")
+    bundle = run_homr_bundle(paths, title=title)
+    if args.bundle_output:
+        Path(args.bundle_output).write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+    elif args.output:
+        Path(args.output).write_text(bundle["musicxml"], encoding="utf-8")
     else:
-        sys.stdout.write(xml_text)
+        sys.stdout.write(bundle["musicxml"])
 
 
 if __name__ == "__main__":

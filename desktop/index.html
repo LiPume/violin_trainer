@@ -191,7 +191,7 @@
           <select id="edKey" aria-label="本行调号"></select>
           <select id="edMeter" aria-label="本行拍号"></select>
           <button class="btn sm" id="edApplyPage">应用本页</button>
-          <button class="btn sm ghost" id="edShowOrigBtn" hidden>对照原谱</button>
+          <button class="btn sm active" id="edShowOrigBtn" title="在编辑模式下每一行电子谱上方显示对应的原谱截图">🖼 逐行原谱：开</button>
           <button class="btn sm ghost" id="edUndo" title="撤销 ⌘Z">撤销</button>
           <button class="btn sm ghost" id="edRedo" title="重做 ⌘⇧Z">重做</button>
           <button class="btn sm ghost" id="edShortcutHelpBtn" title="查看西贝柳斯风格快捷键">⌨ 快捷键</button>
@@ -253,18 +253,6 @@
       </div>
 
       <div id="feedback" class="feedback-line" role="status"></div>
-    </div>
-
-    <!-- 编辑模式可选折叠的原谱对照抽屉 -->
-    <div id="editSourceDrawer" class="card edit-source-drawer" hidden>
-      <div class="pane-head">
-        <strong id="editSourceRowLabel">当前行原谱参考</strong>
-        <button class="btn xs" id="edAddSpot">＋ 点击原图补音</button>
-        <span id="edSpotHint" class="muted-text">点击原图音符快速定位</span>
-        <button class="btn xs ghost push" id="edSourceZoom">放大</button>
-        <button class="btn xs ghost" id="edCloseSource">收起原谱</button>
-      </div>
-      <div id="edCrop"><div id="edSource"><img id="edImage" alt="原谱"><div id="edSpots"></div></div></div>
     </div>
 
     <!-- 练琴模式可选折叠的原谱对照 -->

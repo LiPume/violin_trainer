@@ -3,7 +3,7 @@
 # Never bundles personal copyrighted scores from desktop/work/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=2.1.0
+version=2.1.1
 out="$PWD/build/desktop"
 mkdir -p "$out"
 d=$(mktemp -d)
