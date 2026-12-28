@@ -43,3 +43,6 @@ temp/
 # Private score scans and local review library
 /谱子测试/
 /desktop/work/
+
+__pycache__/
+*.pyc
