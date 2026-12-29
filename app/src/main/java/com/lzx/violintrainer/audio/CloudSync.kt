@@ -122,6 +122,9 @@ object CloudSync {
         if (code == 401) {
             error(obj.optString("error", "登录已过期，请重新登录"))
         }
+        if (code == 404) {
+            error("云端同步服务尚未在该服务器部署启动（404）")
+        }
         if (code !in 200..299 || !obj.optBoolean("ok", true)) {
             error(obj.optString("error", "服务器异常 (HTTP $code)"))
         }

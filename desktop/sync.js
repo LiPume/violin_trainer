@@ -35,26 +35,71 @@
     return String(url || "").trim().replace(/\/+$/, "");
   }
 
+  const pendingNativeCalls = new Map();
+  let nativeCallSeq = 1;
+  scope.__onNativeCloudApi = function (id, status, text, err) {
+    const entry = pendingNativeCalls.get(id);
+    if (!entry) return;
+    pendingNativeCalls.delete(id);
+    entry.resolve({ status: Number(status || 0), text: String(text || ""), err: String(err || "") });
+  };
+
   async function api(path, { method = "GET", body = null, baseUrl = cfg.serverUrl, token = cfg.token } = {}) {
     const base = cleanBase(baseUrl);
-    if (!base || !/^https?:\/\//i.test(base)) throw new Error("请填写有效的同步服务器地址（以 https:// 或 http:// 开头）");
-    const headers = {};
-    if (body !== null) headers["Content-Type"] = "application/json";
-    if (token) headers["Authorization"] = "Bearer " + token;
-    const resp = await fetch(base + path, {
-      method,
-      headers,
-      body: body !== null ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(18000),
-    });
-    const json = await resp.json().catch(() => ({}));
-    if (resp.status === 401) {
+    if (!base || !/^https?:\/\//i.test(base)) {
+      throw new Error("尚未配置云同步服务器，请点下方「自定义服务器」填写地址");
+    }
+    const url = base + path;
+    let status = 0;
+    let rawText = "";
+
+    if (scope.webkit?.messageHandlers?.cloudApi) {
+      const id = nativeCallSeq++;
+      const res = await new Promise((resolve) => {
+        pendingNativeCalls.set(id, { resolve });
+        scope.webkit.messageHandlers.cloudApi.postMessage({
+          id,
+          url,
+          method,
+          token: token || "",
+          body: body !== null ? JSON.stringify(body) : null,
+        });
+      });
+      if (res.err && !res.status) {
+        throw new Error("无法连接云同步服务器（请检查网络或确认服务端已启动）");
+      }
+      status = res.status;
+      rawText = res.text;
+    } else {
+      const headers = {};
+      if (body !== null) headers["Content-Type"] = "application/json";
+      if (token) headers["Authorization"] = "Bearer " + token;
+      try {
+        const resp = await fetch(url, {
+          method,
+          headers,
+          body: body !== null ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.timeout(18000),
+        });
+        status = resp.status;
+        rawText = await resp.text();
+      } catch (e) {
+        throw new Error("无法连接云同步服务器（服务端尚未上线或网络受限）");
+      }
+    }
+
+    let json = {};
+    try { json = JSON.parse(rawText || "{}"); } catch {}
+    if (status === 401) {
       cfg.token = "";
       saveCfg();
       throw new Error(json.error || "登录状态已过期，请重新登录");
     }
-    if (!resp.ok || json.ok === false) {
-      throw new Error(json.error || `服务器返回异常 (${resp.status})`);
+    if (status === 404) {
+      throw new Error("云端同步服务尚未在该服务器部署启动（返回 404）");
+    }
+    if (status < 200 || status >= 300 || json.ok === false) {
+      throw new Error(json.error || `云同步服务器返回异常 (${status})`);
     }
     return json;
   }

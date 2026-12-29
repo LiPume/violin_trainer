@@ -319,7 +319,6 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         if (cfg.loggedIn) {
             val box = host.stack().apply { pad(18, 12) }
             box.put(host.label("账号：${CloudSync.maskAccount(cfg.account)}", 16, Navy, true).apply { gravity = Gravity.START })
-            box.put(host.label("服务器：${cfg.serverUrl}", 13, Muted).apply { gravity = Gravity.START }, top = 4)
             box.put(
                 host.label(
                     "上次同步：${cfg.lastSyncLabel.ifBlank { "等待首次同步" }} · 自动同步曲谱与每日练琴打卡",
@@ -343,11 +342,6 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
 
         val box = host.stack().apply { pad(18, 10) }
         box.put(host.label("登录后，电脑端识别和修改的新谱、以及手机端的练习日历会自动双向互通。", 13, Muted).apply { gravity = Gravity.START })
-        val urlInput = EditText(host).apply {
-            hint = "云同步服务器地址 (https://.../violin-api)"
-            setText(cfg.serverUrl)
-            isSingleLine = true
-        }
         val accInput = EditText(host).apply {
             hint = "账号（手机号或用户名）"
             setText(cfg.account)
@@ -358,9 +352,22 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSingleLine = true
         }
-        box.put(urlInput, top = 8)
-        box.put(accInput, top = 6)
+        val hasPresetServer = cfg.serverUrl.isNotBlank()
+        val urlInput = EditText(host).apply {
+            hint = "同步服务器地址 (https://.../violin-api)"
+            setText(cfg.serverUrl)
+            isSingleLine = true
+            visibility = if (hasPresetServer) GONE else VISIBLE
+        }
+        box.put(accInput, top = 8)
         box.put(pwdInput, top = 6)
+        if (hasPresetServer) {
+            box.put(host.label("⚙ 更改自定义服务器", 12, Muted).apply {
+                gravity = Gravity.START
+                setOnClickListener { urlInput.visibility = if (urlInput.visibility == GONE) VISIBLE else GONE }
+            }, top = 8)
+        }
+        box.put(urlInput, top = 6)
 
         fun doAuth(isRegister: Boolean) {
             val sUrl = urlInput.text.toString().trim()

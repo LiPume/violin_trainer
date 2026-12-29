@@ -1583,7 +1583,7 @@ function refreshSyncUi(state = null, errMsg = "") {
   }
   if (quickBtn) quickBtn.hidden = !loggedIn;
   if ($("syncCurAccount")) $("syncCurAccount").textContent = cs.maskAccount(cfg.account);
-  if ($("syncCurServer")) $("syncCurServer").textContent = cfg.serverUrl || "";
+  if ($("syncCurServer")) $("syncCurServer").textContent = "个人云同步 · 30 天免登录";
   if ($("syncLastTime")) $("syncLastTime").textContent = cfg.lastSyncLabel ? `今天 ${cfg.lastSyncLabel}` : "等待首次同步";
 }
 
@@ -1742,9 +1742,12 @@ function openSyncModal() {
   $("syncLoggedInPane").hidden = !loggedIn;
   setSyncFormMessage("");
   if (!loggedIn) {
+    const effectiveUrl = cfg.serverUrl || window.__DEFAULT_SYNC_URL || "";
     if ($("syncServerInput") && !$("syncServerInput").value) {
-      $("syncServerInput").value = cfg.serverUrl || "";
+      $("syncServerInput").value = effectiveUrl;
     }
+    // Personal edition already has a default server: keep it hidden cleanly; public edition expands only if empty
+    if ($("syncAdvBox")) $("syncAdvBox").open = !effectiveUrl;
     if ($("syncAccountInput") && cfg.account) {
       $("syncAccountInput").value = cfg.account;
     }
@@ -1772,9 +1775,14 @@ $("syncCloseBtn2")?.addEventListener("click", () => $("syncModal")?.close());
 
 $("syncLoginForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const serverUrl = ($("syncServerInput")?.value || "").trim();
+  const serverUrl = ($("syncServerInput")?.value || window.__DEFAULT_SYNC_URL || "").trim();
   const account = ($("syncAccountInput")?.value || "").trim();
   const password = $("syncPasswordInput")?.value || "";
+  if (!serverUrl) {
+    if ($("syncAdvBox")) $("syncAdvBox").open = true;
+    setSyncFormMessage("请先在「自定义同步服务器」填写你的同步服务地址", false);
+    return;
+  }
   const btn = $("syncSubmitBtn");
   btn.disabled = true;
   setSyncFormMessage("正在连接云同步服务器…", true);

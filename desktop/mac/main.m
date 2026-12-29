@@ -328,6 +328,45 @@
     });
 }
 
+- (void)runNativeCloudApi:(NSDictionary *)body {
+    NSNumber *callId = body[@"id"];
+    NSString *urlStr = [body[@"url"] isKindOfClass:NSString.class] ? body[@"url"] : @"";
+    NSString *method = [body[@"method"] isKindOfClass:NSString.class] ? body[@"method"] : @"GET";
+    NSString *token = [body[@"token"] isKindOfClass:NSString.class] ? body[@"token"] : @"";
+    NSString *jsonBody = [body[@"body"] isKindOfClass:NSString.class] ? body[@"body"] : nil;
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!callId || !url || (![url.scheme isEqualToString:@"https"] && ![url.scheme isEqualToString:@"http"])) {
+        if (callId) {
+            [self.web callAsyncJavaScript:@"window.__onNativeCloudApi && window.__onNativeCloudApi(id, status, text, err);"
+                                arguments:@{@"id": callId, @"status": @0, @"text": @"", @"err": @"同步服务器地址无效"}
+                                  inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+        }
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:18.0];
+    req.HTTPMethod = method;
+    if (token.length) [req setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+    if (jsonBody != nil) {
+        [req setValue:@"application/json; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
+        req.HTTPBody = [jsonBody dataUsingEncoding:NSUTF8StringEncoding];
+    }
+    __weak typeof(self) weakSelf = self;
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
+        NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        NSString *text = data ? ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"") : @"";
+        NSString *errMsg = error ? error.localizedDescription : @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf.web callAsyncJavaScript:@"window.__onNativeCloudApi && window.__onNativeCloudApi(id, status, text, err);"
+                                      arguments:@{@"id": callId, @"status": @(status), @"text": text, @"err": errMsg}
+                                        inFrame:nil
+                                 inContentWorld:WKContentWorld.pageWorld
+                              completionHandler:nil];
+        });
+    }] resume];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSMenu *bar = [[NSMenu alloc] init];
     NSMenu *app = [[NSMenu alloc] initWithTitle:@"弦音"];
@@ -364,6 +403,7 @@
     [config.userContentController addScriptMessageHandler:self name:@"omrRecognize"];
     [config.userContentController addScriptMessageHandler:self name:@"omrServer"];
     [config.userContentController addScriptMessageHandler:self name:@"mediaTranscribe"];
+    [config.userContentController addScriptMessageHandler:self name:@"cloudApi"];
 
     self.web = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:config];
     self.web.UIDelegate = self;
@@ -429,6 +469,10 @@
     }
     if ([msg.name isEqualToString:@"mediaTranscribe"] && [msg.body isKindOfClass:NSDictionary.class]) {
         [self runNativeMediaTranscribe:msg.body];
+        return;
+    }
+    if ([msg.name isEqualToString:@"cloudApi"] && [msg.body isKindOfClass:NSDictionary.class]) {
+        [self runNativeCloudApi:msg.body];
         return;
     }
     if ([msg.name isEqualToString:@"omrServer"] && [msg.body isKindOfClass:NSDictionary.class]) {
