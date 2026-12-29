@@ -307,7 +307,16 @@ function renderLibraryView() {
     badges.className = "card-cover-badges";
     const srcTag = document.createElement("span");
     srcTag.className = "cover-tag";
-    srcTag.textContent = item.first.personal ? "个人曲库" : item.first.omrEngine === "homr" ? "AI 识谱" : "电子谱";
+    srcTag.textContent =
+      item.first.personal
+        ? "个人曲库"
+        : item.first.omrEngine === "video_sheet+homr"
+          ? "视频识谱"
+          : item.first.omrEngine === "violin-amt"
+            ? "听音草稿"
+            : item.first.omrEngine === "homr"
+              ? "AI 识谱"
+              : "电子谱";
     badges.append(srcTag);
     if (item.best != null) {
       const scTag = document.createElement("span");
@@ -1021,6 +1030,13 @@ async function importFiles(files) {
   const xmlFiles = sorted.filter((f) => /\.(musicxml|xml)$/i.test(f.name));
   const pdfFiles = sorted.filter((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf");
   const imgFiles = sorted.filter((f) => /^image\/(jpeg|png|webp)$/i.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name));
+  const mediaFiles = sorted.filter(
+    (f) => /^(video|audio)\//i.test(f.type) || /\.(mp4|mov|mkv|webm|mp3|m4a|wav|flac)$/i.test(f.name)
+  );
+  if (mediaFiles.length && !xmlFiles.length && !pdfFiles.length && !imgFiles.length) {
+    openMediaModal(mediaFiles[0]);
+    return;
+  }
 
   for (const file of xmlFiles) {
     try {
@@ -1110,6 +1126,169 @@ async function importFiles(files) {
   }
 }
 window.importFiles = importFiles;
+
+// ==================== 2.2 链接 / 视音频双模扒谱 (视频贴谱 + 小提琴听音扒谱) ====================
+const pendingMediaCalls = new Map();
+let mediaCallSeq = 1;
+let selectedMediaFile = null;
+let mediaBusy = false;
+
+window.__onNativeMediaResult = function (id, ok, payload) {
+  const entry = pendingMediaCalls.get(id);
+  if (!entry) return;
+  pendingMediaCalls.delete(id);
+  if (ok) entry.resolve(payload);
+  else entry.reject(new Error(payload || "视音频扒谱失败"));
+};
+
+function setMediaFile(file) {
+  selectedMediaFile = file || null;
+  if ($("mediaFileName")) {
+    $("mediaFileName").textContent = file
+      ? `已选：${file.name} (${(file.size / 1024 / 1024).toFixed(1)} MB)`
+      : "未选择本地文件";
+  }
+  if ($("mediaClearFileBtn")) $("mediaClearFileBtn").hidden = !file;
+}
+
+function openMediaModal(prefillFile = null) {
+  if ($("mediaProgressBox")) {
+    $("mediaProgressBox").hidden = true;
+    $("mediaProgressBox").classList.remove("err");
+  }
+  if (prefillFile) setMediaFile(prefillFile);
+  $("mediaImportModal")?.showModal();
+  if (!prefillFile) $("mediaUrlInput")?.focus();
+}
+
+$("openMediaModalBtn")?.addEventListener("click", () => openMediaModal());
+$("cancelMediaBtn")?.addEventListener("click", () => {
+  if (!mediaBusy) $("mediaImportModal")?.close();
+});
+$("mediaPickFileBtn")?.addEventListener("click", () => $("mediaFileInput")?.click());
+$("mediaClearFileBtn")?.addEventListener("click", () => setMediaFile(null));
+$("mediaFileInput")?.addEventListener("change", (e) => {
+  const f = e.target.files?.[0];
+  if (f) setMediaFile(f);
+  e.target.value = "";
+});
+
+$("mediaModeGroup")?.addEventListener("change", () => {
+  document.querySelectorAll("#mediaModeGroup .mode-option").forEach((lbl) => {
+    lbl.classList.toggle("active", !!lbl.querySelector("input:checked"));
+  });
+});
+
+async function runMediaTranscribe({ url, file, mode, meter, bpm, title }) {
+  let fileObj = null;
+  if (file) {
+    if (file.size > 120 * 1024 * 1024) throw new Error("本地视频/音频不能超过 120 MB");
+    const dataUrl = await readURL(file);
+    fileObj = { name: file.name, data: dataUrl.split(",")[1] || "" };
+  }
+  if (window.webkit?.messageHandlers?.mediaTranscribe) {
+    const id = mediaCallSeq++;
+    const raw = await new Promise((resolve, reject) => {
+      pendingMediaCalls.set(id, { resolve, reject });
+      window.webkit.messageHandlers.mediaTranscribe.postMessage({
+        id,
+        url: url || "",
+        file: fileObj,
+        mode,
+        meter,
+        bpm: Number(bpm) || 0,
+        title: title || "",
+      });
+    });
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!parsed?.ok || !parsed.musicxml) throw new Error(parsed?.error || "扒谱失败");
+    return parsed;
+  }
+  const resp = await fetch("http://127.0.0.1:8766/api/media/transcribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url: url || "",
+      file: fileObj,
+      mode,
+      meter,
+      bpm: Number(bpm) || 0,
+      title: title || "",
+      includeAudio: true,
+      includePages: true,
+    }),
+  });
+  const json = await resp.json();
+  if (!resp.ok || !json.ok || !json.musicxml) throw new Error(json.error || "扒谱服务返回错误");
+  return json;
+}
+
+$("mediaImportForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (mediaBusy) return;
+  const url = ($("mediaUrlInput")?.value || "").trim();
+  const file = selectedMediaFile;
+  if (!url && !file) {
+    toast("请先粘贴分享链接或选择一个本地视频/音频文件");
+    return;
+  }
+  const mode = document.querySelector('#mediaModeGroup input[name="mediaMode"]:checked')?.value || "auto";
+  const meter = $("mediaMeterSelect")?.value || "4/4";
+  const bpm = Number($("mediaBpmInput")?.value || 0);
+  const title = ($("mediaTitleInput")?.value || "").trim();
+
+  const box = $("mediaProgressBox");
+  const startBtn = $("startMediaBtn");
+  mediaBusy = true;
+  startBtn.disabled = true;
+  $("cancelMediaBtn").disabled = true;
+  box.hidden = false;
+  box.classList.remove("err");
+  box.textContent =
+    mode === "video_sheet"
+      ? "⏳ 正在解析视频并自动抽取去重画面中的五线谱，随后由 homr AI 识谱（约 15–35 秒）…"
+      : mode === "audio_only"
+        ? "⏳ 正在提取音频并运行小提琴单声部听音扒谱（自动判调号与量化，约 10–25 秒）…"
+        : "⏳ 正在解析链接/媒体，自动检测视频是否有贴谱并生成乐谱（约 12–35 秒）…";
+
+  try {
+    const bundle = await runMediaTranscribe({ url, file, mode, meter, bpm, title });
+    const imported = Score.parseMusicXMLPages(bundle.musicxml, {
+      id: "media-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+      name: (bundle.title || title || "扒谱曲目") + ".musicxml",
+      omrEngine: bundle.engine || "violin-amt",
+      sourcePages: bundle.pages || [],
+    });
+    const first = imported[0];
+    if (bundle.audioRef && first && window.saveRefAudio) {
+      first.hasRefAudio = true;
+      await window.saveRefAudio(first.id, bundle.audioRef).catch(() => {});
+    }
+    for (const item of imported) {
+      pages.push(item);
+      save(item);
+    }
+    if (activeFolder !== "__all__" && activeFolder !== "__star__") {
+      libMeta.pieceFolder[first.piece] = activeFolder;
+      saveMeta();
+    }
+    $("mediaImportModal").close();
+    $("mediaUrlInput").value = "";
+    $("mediaTitleInput").value = "";
+    $("mediaBpmInput").value = "";
+    setMediaFile(null);
+    renderLibraryView();
+    openPiece(first, bundle.modeUsed === "audio_only" ? "edit" : "practice");
+    toast(bundle.summary || `已导入「${first.piece}」`, 5600);
+  } catch (err) {
+    box.classList.add("err");
+    box.textContent = "解析未完成：" + (err?.message || "请确认网络或电脑端 AI 服务已启动");
+  } finally {
+    mediaBusy = false;
+    startBtn.disabled = false;
+    $("cancelMediaBtn").disabled = false;
+  }
+});
 
 $("choose").onclick = $("import").onclick = () => $("files").click();
 $("files").onchange = (e) => {

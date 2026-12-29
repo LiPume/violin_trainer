@@ -8,6 +8,7 @@
 @property(strong) WKWebView *web;
 @property(strong) NSURL *home;
 @property(strong) NSURL *bridgeScript;
+@property(strong) NSURL *mediaScript;
 @property(strong) NSTask *omrServerTask;
 @property(strong) NSString *omrServerUrl;
 @end
@@ -192,6 +193,90 @@
     });
 }
 
+- (void)runNativeMediaTranscribe:(NSDictionary *)body {
+    NSNumber *callId = body[@"id"];
+    if (!callId || !self.mediaScript) return;
+    NSString *url = [body[@"url"] isKindOfClass:NSString.class] ? body[@"url"] : @"";
+    NSString *mode = [body[@"mode"] isKindOfClass:NSString.class] ? body[@"mode"] : @"auto";
+    NSString *meter = [body[@"meter"] isKindOfClass:NSString.class] ? body[@"meter"] : @"4/4";
+    NSString *title = [body[@"title"] isKindOfClass:NSString.class] ? body[@"title"] : @"";
+    NSNumber *bpmNum = [body[@"bpm"] isKindOfClass:NSNumber.class] ? body[@"bpm"] : @0;
+    NSDictionary *fileObj = [body[@"file"] isKindOfClass:NSDictionary.class] ? body[@"file"] : nil;
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        [NSFileManager.defaultManager createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *bundleOut = [tmpDir stringByAppendingPathComponent:@"media_result.json"];
+        NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:
+            self.mediaScript.path, @"--mode", mode, @"--meter", meter, @"--bundle-output", bundleOut, nil];
+        if (title.length) {
+            [args addObject:@"--title"];
+            [args addObject:title];
+        }
+        if (bpmNum.doubleValue > 0) {
+            [args addObject:@"--bpm"];
+            [args addObject:[NSString stringWithFormat:@"%.1f", bpmNum.doubleValue]];
+        }
+        if (fileObj && [fileObj[@"data"] isKindOfClass:NSString.class] && [fileObj[@"data"] length] > 0) {
+            NSString *fname = [fileObj[@"name"] isKindOfClass:NSString.class] ? [fileObj[@"name"] lastPathComponent] : @"media.mp4";
+            NSString *ext = fname.pathExtension.length ? fname.pathExtension : @"mp4";
+            NSData *raw = [[NSData alloc] initWithBase64EncodedString:fileObj[@"data"] options:NSDataBase64DecodingIgnoreUnknownCharacters];
+            NSString *inPath = [tmpDir stringByAppendingPathComponent:[NSString stringWithFormat:@"upload.%@", ext]];
+            [raw writeToFile:inPath atomically:YES];
+            [args addObject:@"--input"];
+            [args addObject:inPath];
+        } else if (url.length) {
+            [args addObject:@"--url"];
+            [args addObject:url];
+        }
+
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:[self findPython3]];
+        task.arguments = args;
+        NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+        env[@"PATH"] = @"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+        task.environment = env;
+        NSPipe *errPipe = [NSPipe pipe];
+        task.standardError = errPipe;
+        task.standardOutput = [NSPipe pipe];
+
+        BOOL ok = NO;
+        NSString *resultPayload = @"视音频扒谱失败";
+        NSError *launchErr = nil;
+        if ([task launchAndReturnError:&launchErr]) {
+            [task waitUntilExit];
+            if (task.terminationStatus == 0 && [NSFileManager.defaultManager fileExistsAtPath:bundleOut]) {
+                resultPayload = [NSString stringWithContentsOfFile:bundleOut encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                ok = resultPayload.length > 0;
+            } else {
+                NSData *errData = [errPipe.fileHandleForReading readDataToEndOfFile];
+                NSString *errTxt = [[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"";
+                // Extract the friendly RuntimeError last line if present
+                NSArray<NSString *> *lines = [errTxt componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
+                for (NSInteger i = (NSInteger)lines.count - 1; i >= 0; i--) {
+                    NSString *ln = [lines[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                    if (ln.length) {
+                        resultPayload = [ln stringByReplacingOccurrencesOfString:@"RuntimeError: " withString:@""];
+                        break;
+                    }
+                }
+            }
+        } else if (launchErr) {
+            resultPayload = launchErr.localizedDescription;
+        }
+        [NSFileManager.defaultManager removeItemAtPath:tmpDir error:nil];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSDictionary *argsJs = @{@"id": callId, @"ok": @(ok), @"payload": resultPayload ?: @""};
+            [self.web callAsyncJavaScript:@"window.__onNativeMediaResult && window.__onNativeMediaResult(id, ok, payload);"
+                                arguments:argsJs
+                                  inFrame:nil
+                           inContentWorld:WKContentWorld.pageWorld
+                        completionHandler:nil];
+        });
+    });
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSMenu *bar = [[NSMenu alloc] init];
     NSMenu *app = [[NSMenu alloc] initWithTitle:@"弦音"];
@@ -227,6 +312,7 @@
     [config.userContentController addScriptMessageHandler:self name:@"omrCheck"];
     [config.userContentController addScriptMessageHandler:self name:@"omrRecognize"];
     [config.userContentController addScriptMessageHandler:self name:@"omrServer"];
+    [config.userContentController addScriptMessageHandler:self name:@"mediaTranscribe"];
 
     self.web = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:config];
     self.web.UIDelegate = self;
@@ -236,6 +322,7 @@
     NSURL *root = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"editor"];
     self.home = [root URLByAppendingPathComponent:@"index.html"];
     self.bridgeScript = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"omr_bridge.py"];
+    self.mediaScript = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"media_transcribe.py"];
     [self.web loadFileURL:self.home allowingReadAccessToURL:root];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -259,7 +346,7 @@
     NSOpenPanel *panel = NSOpenPanel.openPanel;
     panel.allowsMultipleSelection = params.allowsMultipleSelection;
     panel.allowedContentTypes = @[
-        UTTypePNG, UTTypeJPEG, UTTypeWebP, UTTypePDF, UTTypeAudio, UTTypeXML,
+        UTTypePNG, UTTypeJPEG, UTTypeWebP, UTTypePDF, UTTypeAudio, UTTypeMovie, UTTypeMPEG4Movie, UTTypeQuickTimeMovie, UTTypeXML,
         [UTType typeWithFilenameExtension:@"musicxml"] ?: UTTypeXML,
         [UTType typeWithFilenameExtension:@"mxl"] ?: UTTypeZIP
     ];
@@ -287,6 +374,10 @@
     }
     if ([msg.name isEqualToString:@"omrRecognize"] && [msg.body isKindOfClass:NSDictionary.class]) {
         [self runNativeOmr:msg.body];
+        return;
+    }
+    if ([msg.name isEqualToString:@"mediaTranscribe"] && [msg.body isKindOfClass:NSDictionary.class]) {
+        [self runNativeMediaTranscribe:msg.body];
         return;
     }
     if ([msg.name isEqualToString:@"omrServer"] && [msg.body isKindOfClass:NSDictionary.class]) {

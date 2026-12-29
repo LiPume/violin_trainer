@@ -26,14 +26,57 @@ function takeStore(id, value) {
 }
 
 function removeAudio(p) {
-  return takeStore(p.id, null).catch(() => {});
+  return Promise.all([takeStore(p.id, null), takeStore("ref:" + p.id, null)]).catch(() => {});
 }
 window.removeAudio = removeAudio;
+window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
 
 (() => {
   const player = $("player");
+  const refAudioPlayer = $("refAudioPlayer");
   const feedback = $("feedback");
   const mpmDetector = PitchDetector.forFloat32Array(2048);
+
+  $("refSpeedPills")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-rate]");
+    if (!btn || !refAudioPlayer) return;
+    const rate = Number(btn.dataset.rate) || 1;
+    refAudioPlayer.playbackRate = rate;
+    refAudioPlayer.preservesPitch = true;
+    document.querySelectorAll("#refSpeedPills button").forEach((b) => b.classList.toggle("active", b === btn));
+  });
+
+  function loadRefAudioForPiece() {
+    const bar = $("refAudioBar");
+    if (!bar || !refAudioPlayer) return;
+    refAudioPlayer.pause();
+    const first = piecePages()[0];
+    if (!first) {
+      bar.hidden = true;
+      refAudioPlayer.removeAttribute("src");
+      return;
+    }
+    const pieceKey = first.id;
+    takeStore("ref:" + pieceKey)
+      .then((dataUrl) => {
+        if (piecePages()[0]?.id !== pieceKey) return;
+        if (dataUrl) {
+          refAudioPlayer.src = dataUrl;
+          refAudioPlayer.playbackRate = 1;
+          refAudioPlayer.preservesPitch = true;
+          document.querySelectorAll("#refSpeedPills button").forEach((b) =>
+            b.classList.toggle("active", b.dataset.rate === "1")
+          );
+          bar.hidden = false;
+        } else {
+          bar.hidden = true;
+          refAudioPlayer.removeAttribute("src");
+        }
+      })
+      .catch(() => {
+        bar.hidden = true;
+      });
+  }
 
   const formatDate = (d) =>
     [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
@@ -267,6 +310,7 @@ window.removeAudio = removeAudio;
   function stopActiveAudio() {
     playToken++;
     player.pause();
+    refAudioPlayer?.pause();
     loop = null;
     stopClicks();
     if (isRec) {
@@ -853,6 +897,7 @@ window.removeAudio = removeAudio;
 
   $("mic").onclick = async () => {
     if (isRec || !page || !targets.length) return;
+    refAudioPlayer?.pause();
     const tok = ++session;
     try {
       const c = audio();
@@ -1153,6 +1198,7 @@ window.removeAudio = removeAudio;
       $("scope").lastElementChild.hidden = true;
       $("scope").value = "all";
       renderPractice();
+      loadRefAudioForPiece();
     },
     renderCalendar,
   };

@@ -309,7 +309,7 @@ def preprocess_and_detect(raw_images: list[Path], work_dir: Path, uv_bin: str | 
     return raw_images, []
 
 
-def run_homr_bundle(input_paths: list[Path], title: str | None = None) -> dict:
+def run_homr_bundle(input_paths: list[Path], title: str | None = None, force_title: bool = False) -> dict:
     uv_bin = find_uv()
     homr_bin = find_homr_bin()
     if not uv_bin and not homr_bin:
@@ -359,7 +359,8 @@ def run_homr_bundle(input_paths: list[Path], title: str | None = None) -> dict:
                 wt = root.find("./work/work-title")
                 mt = root.find("./movement-title")
                 existing = (wt.text if wt is not None and wt.text else "") or (mt.text if mt is not None and mt.text else "")
-                if not existing.strip() or existing.strip().lower().startswith(("clean_", "raw_", "pdf_page_")):
+                ex_s = existing.strip()
+                if force_title or len(ex_s) < 3 or ex_s.lower().startswith(("clean_", "raw_", "pdf_page_", "vsheet_")):
                     work_el = root.find("work")
                     if work_el is None:
                         work_el = ET.Element("work")
@@ -367,6 +368,8 @@ def run_homr_bundle(input_paths: list[Path], title: str | None = None) -> dict:
                     if wt is None:
                         wt = ET.SubElement(work_el, "work-title")
                     wt.text = title
+                    if mt is not None:
+                        mt.text = title
                     xml_text = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
             except Exception:
                 pass
@@ -421,12 +424,51 @@ def create_handler():
                     "ok": True,
                     "engine": "homr",
                     "available": bool(find_uv() or find_homr_bin()),
+                    "media": bool(find_uv() and shutil.which("ffmpeg") or os.path.isfile("/opt/homebrew/bin/ffmpeg")),
                     "lan_ip": local_lan_ip(),
                 })
             else:
                 self._json(404, {"ok": False, "error": "Not found"})
 
         def do_POST(self):
+            if self.path == "/api/media/transcribe":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length <= 0 or length > 140 * 1024 * 1024:
+                        self._json(413, {"ok": False, "error": "媒体文件过大（最大 140 MB）"})
+                        return
+                    raw = self.rfile.read(length)
+                    data = json.loads(raw.decode("utf-8"))
+                    sys.path.insert(0, str(Path(__file__).resolve().parent))
+                    import media_transcribe  # noqa: E402
+
+                    with tempfile.TemporaryDirectory(prefix="xianyin_media_http_") as tmp:
+                        in_path = None
+                        file_obj = data.get("file")
+                        if isinstance(file_obj, dict) and file_obj.get("data"):
+                            fname = os.path.basename(file_obj.get("name") or "media.mp4")
+                            ext = Path(fname).suffix.lower() or ".mp4"
+                            b64 = file_obj["data"]
+                            if "," in b64:
+                                b64 = b64.split(",", 1)[1]
+                            in_path = Path(tmp) / ("upload" + ext)
+                            in_path.write_bytes(base64.b64decode(b64))
+                        res = media_transcribe.transcribe_media(
+                            url=(data.get("url") or "").strip() or None,
+                            input_path=in_path,
+                            title=(data.get("title") or "").strip() or None,
+                            mode=data.get("mode") or "auto",
+                            meter=data.get("meter") or "4/4",
+                            bpm=float(data["bpm"]) if data.get("bpm") else None,
+                            include_audio=bool(data.get("includeAudio", True)),
+                        )
+                        if not data.get("includePages", True):
+                            res["pages"] = []
+                        self._json(200, res)
+                except Exception as e:
+                    self._json(500, {"ok": False, "error": str(e)})
+                return
+
             if self.path not in ("/api/omr/recognize", "/recognize"):
                 self._json(404, {"ok": False, "error": "Unknown endpoint"})
                 return

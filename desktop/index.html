@@ -27,7 +27,7 @@
       <div class="brand-mark">𝄞</div>
       <div class="brand-text">
         <strong>弦音</strong>
-        <span>2.1</span>
+        <span>2.2</span>
       </div>
     </div>
 
@@ -63,6 +63,7 @@
           <span>AI 识谱</span>
           <span class="omr-badge" id="omrStatusBadge">检测中</span>
         </label>
+        <button class="btn" id="openMediaModalBtn" title="粘贴抖音/B站链接或导入本地视频/音频自动生成谱子">🎬 链接 / 视频扒谱</button>
         <button class="btn primary" id="import">＋ 导入乐谱（图 / PDF / XML）</button>
       </div>
     </div>
@@ -92,7 +93,7 @@
 
     <div class="lib-foot">
       <span id="state" role="status">保存在本机</span>
-      <span>提示：支持将任意图片 / PDF / MusicXML 直接拖入窗口导入</span>
+      <span>提示：支持直接拖入图片 / PDF / MusicXML，或拖入 MP4 / MP3 / M4A 视音频自动扒谱</span>
     </div>
   </section>
 
@@ -253,6 +254,17 @@
       </div>
 
       <div id="feedback" class="feedback-line" role="status"></div>
+
+      <!-- 原曲参考音频条（链接/视音频扒谱导入时自动显示，支持变速不变调边听边校对！） -->
+      <div id="refAudioBar" class="ref-audio-bar" hidden>
+        <span class="ref-audio-tag">🎧 原曲参考</span>
+        <audio id="refAudioPlayer" controls></audio>
+        <div class="btn-group" id="refSpeedPills" title="变速不变调慢放">
+          <button type="button" class="btn xs" data-rate="0.6">0.6×</button>
+          <button type="button" class="btn xs" data-rate="0.8">0.8×</button>
+          <button type="button" class="btn xs active" data-rate="1">1.0×</button>
+        </div>
+      </div>
     </div>
 
     <!-- 练琴模式可选折叠的原谱对照 -->
@@ -519,9 +531,76 @@
   </form>
 </dialog>
 
+<dialog id="mediaImportModal" class="modal modal-wide">
+  <form id="mediaImportForm">
+    <h2>🎬 链接 / 视频音频自动扒谱</h2>
+    <p class="muted-text">支持整段粘贴抖音 / B 站 / 小红书分享文案，或选择本地视频/音频；系统可识别视频里博主贴出的五线谱，或从纯音频提取小提琴主旋律草稿。</p>
+
+    <div class="media-field">
+      <label for="mediaUrlInput">分享文案或视频链接</label>
+      <textarea id="mediaUrlInput" rows="2" class="text-input" placeholder="直接粘贴完整分享文案即可，如：6.12 复制打开抖音… https://v.douyin.com/xxx 或 https://b23.tv/xxx"></textarea>
+    </div>
+
+    <div class="media-or-row">
+      <button type="button" class="btn sm" id="mediaPickFileBtn">📂 或选择本地视频 / 音频（MP4 / MOV / MP3 / M4A / WAV）</button>
+      <span id="mediaFileName" class="muted-text tiny">未选择本地文件</span>
+      <button type="button" class="btn xs ghost" id="mediaClearFileBtn" hidden>清除</button>
+      <input type="file" id="mediaFileInput" accept="video/*,audio/*,.mp4,.mov,.mkv,.webm,.mp3,.m4a,.wav,.flac" hidden>
+    </div>
+
+    <div class="media-field">
+      <label>识别模式</label>
+      <div class="media-mode-grid" id="mediaModeGroup">
+        <label class="mode-option active">
+          <input type="radio" name="mediaMode" value="auto" checked>
+          <strong>✨ 智能双模（推荐）</strong>
+          <span>先检测视频画面有没有贴谱：有谱自动拼接并用 AI 精准识谱；无谱则自动听音扒谱。</span>
+        </label>
+        <label class="mode-option">
+          <input type="radio" name="mediaMode" value="video_sheet">
+          <strong>🎬 仅识别视频画面乐谱</strong>
+          <span>适合画面中贴有五线谱的演奏视频，自动去重翻页并支持逐行对照原视频谱面。</span>
+        </label>
+        <label class="mode-option">
+          <input type="radio" name="mediaMode" value="audio_only">
+          <strong>🎵 仅解析音频（听音扒谱）</strong>
+          <span>适合纯音频或无贴谱视频，自动判调号并提取小提琴主旋律草稿谱（可配合编辑页边听边微调）。</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="media-opts-row">
+      <label class="inline-field">
+        <span>曲名</span>
+        <input type="text" id="mediaTitleInput" class="text-input sm" placeholder="留空自动提取">
+      </label>
+      <label class="inline-field">
+        <span>拍号（听音用）</span>
+        <select id="mediaMeterSelect">
+          <option value="4/4" selected>4/4</option>
+          <option value="3/4">3/4</option>
+          <option value="2/4">2/4</option>
+          <option value="6/8">6/8</option>
+        </select>
+      </label>
+      <label class="inline-field">
+        <span>曲速 BPM</span>
+        <input type="number" id="mediaBpmInput" class="text-input sm" min="40" max="200" placeholder="自动">
+      </label>
+    </div>
+
+    <div id="mediaProgressBox" class="media-progress-box" hidden></div>
+
+    <div class="modal-actions">
+      <button type="button" class="btn ghost" id="cancelMediaBtn">取消</button>
+      <button type="submit" class="btn primary" id="startMediaBtn">开始解析生成谱子</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="lanModal" class="modal">
-  <h2>📡 手机 AI 高精度识谱服务</h2>
-  <p class="muted-text">开启后，同一 Wi-Fi 下的 Android 手机拍照或导入 PDF 将直接调用电脑上的开源 <strong>homr</strong> 引擎（96%–100% 准确率）。</p>
+  <h2>📡 手机 AI 识谱与链接转谱服务</h2>
+  <p class="muted-text">开启后，同一 Wi-Fi 下的 Android 手机拍照、导入 PDF 或粘贴抖音/B站链接转谱将直接调用电脑上的开源 <strong>homr</strong> 与小提琴扒谱引擎。</p>
   <div class="lan-status-box" id="lanStatusBox">服务状态：未启动</div>
   <div class="modal-actions">
     <button class="btn ghost" id="lanCloseBtn">关闭</button>

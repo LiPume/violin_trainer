@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -119,6 +120,59 @@ object SheetScanner {
             val xml = sb.toString()
             if (xml.contains("<score-partwise")) xml else null
         }.getOrNull()
+    }
+
+    data class MediaTranscribeResult(
+        val musicXml: String,
+        val title: String,
+        val summary: String,
+        val modeUsed: String
+    )
+
+    /**
+     * Call user's LAN Mac/PC media_transcribe backend to extract sheet music from a Douyin/Bilibili/XHS link.
+     * Supports 3 modes: "auto" (video sheet first, audio fallback), "video_sheet", "audio_only".
+     */
+    fun transcribeMediaRemote(
+        serverUrl: String,
+        urlText: String,
+        mode: String = "auto",
+        meter: String = "4/4"
+    ): MediaTranscribeResult {
+        val cleanUrl = serverUrl.trim().trimEnd('/')
+        require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
+            "请先在导入菜单中配置电脑局域网 AI 服务地址（如 http://192.168.x.x:8766）"
+        }
+        val payload = JSONObject().apply {
+            put("url", urlText.trim())
+            put("mode", mode)
+            put("meter", meter)
+            put("includeAudio", false)
+            put("includePages", false)
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val conn = (URL("$cleanUrl/api/media/transcribe").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5000
+            readTimeout = 150000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        conn.outputStream.use { it.write(payload) }
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        val obj = JSONObject(body)
+        if (!obj.optBoolean("ok", false)) {
+            error(obj.optString("error", "解析失败（HTTP ${conn.responseCode}）"))
+        }
+        val xml = obj.optString("musicxml", "")
+        require(xml.contains("<score-partwise")) { "未生成有效 MusicXML 乐谱" }
+        return MediaTranscribeResult(
+            musicXml = xml,
+            title = obj.optString("title", "链接扒谱"),
+            summary = obj.optString("summary", "解析完成"),
+            modeUsed = obj.optString("modeUsed", mode)
+        )
     }
 
     /**

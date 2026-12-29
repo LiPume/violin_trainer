@@ -661,12 +661,13 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         footer.put(actRow, top = 6)
     }
 
-    // ==================== 全格式乐谱导入 (拍照 / 相册 / PDF / MusicXML / MXL) ====================
+    // ==================== 全格式乐谱导入 (拍照 / 相册 / PDF / MusicXML / 链接转谱) ====================
     private fun showImportMenu() {
         val options = arrayOf(
             "📷 拍照识谱（直接拍纸质乐谱）",
             "🖼 相册选图识谱（JPG / PNG / WebP）",
             "📄 导入 PDF 乐谱（自动识别多页）",
+            "🎬 粘贴抖音 / B站链接转谱（连电脑 AI）",
             "🎼 导入 MusicXML / MXL 乐谱",
             "⚙️ 配置电脑 AI 识谱服务（可选）"
         )
@@ -679,12 +680,67 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                 2 -> host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE); type = "application/pdf"
                 }, 54)
-                3 -> host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                3 -> showLinkTranscribeDialog()
+                4 -> host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
                 }, 52)
-                4 -> configureOmrServer()
+                5 -> configureOmrServer()
             }
         }.show()
+    }
+
+    private fun showLinkTranscribeDialog() {
+        if (omrServerUrl.isBlank()) {
+            AlertDialog.Builder(host)
+                .setTitle("需要先连接电脑端服务")
+                .setMessage("链接转谱需使用电脑端 AI 引擎（含视频画面识谱与听音扒谱）。请在电脑端「弦音」右上角点「📡 手机识谱 → 启动局域网服务」，然后填入显示的局域网地址。")
+                .setPositiveButton("去配置地址") { _, _ -> configureOmrServer() }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+        val box = host.stack().apply { pad(18, 12) }
+        val urlInput = EditText(host).apply {
+            hint = "直接粘贴抖音 / B站分享文案或链接"
+            minLines = 2
+            maxLines = 4
+        }
+        box.put(urlInput)
+        box.put(host.label("选择识别模式：", 13, Muted), top = 10)
+        val group = RadioGroup(host)
+        val rbAuto = RadioButton(host).apply { text = "✨ 智能双模（有贴谱识谱，无谱听音）"; id = 1001; isChecked = true }
+        val rbSheet = RadioButton(host).apply { text = "🎬 仅识别视频画面乐谱"; id = 1002 }
+        val rbAudio = RadioButton(host).apply { text = "🎵 仅解析音频（听音扒谱草稿）"; id = 1003 }
+        group.addView(rbAuto); group.addView(rbSheet); group.addView(rbAudio)
+        box.put(group, top = 4)
+
+        AlertDialog.Builder(host)
+            .setTitle("🎬 链接转谱（抖音 / B站）")
+            .setView(box)
+            .setPositiveButton("开始生成") { _, _ ->
+                val raw = urlInput.text.toString().trim()
+                if (raw.isEmpty()) { message("请先粘贴分享链接"); return@setPositiveButton }
+                val mode = when (group.checkedRadioButtonId) {
+                    1002 -> "video_sheet"
+                    1003 -> "audio_only"
+                    else -> "auto"
+                }
+                message("正在通过电脑 AI 解析链接并生成谱子（约 15–35 秒）…")
+                io.execute {
+                    val parsed = runCatching {
+                        val res = SheetScanner.transcribeMediaRemote(omrServerUrl, raw, mode)
+                        val score = saveImportedXml(res.musicXml, res.title)
+                        score to (if (res.modeUsed == "video_sheet") "视频画面识谱" else "听音扒谱草稿")
+                    }
+                    post {
+                        val pair = parsed.getOrNull()
+                        if (pair != null) onScoreImported(Result.success(pair.first), pair.second)
+                        else onScoreImported(Result.failure(parsed.exceptionOrNull() ?: Exception("链接解析失败")), "链接")
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun launchCameraCapture() {
