@@ -317,7 +317,7 @@
 
         this.pitchEngine = new Practice.NearFieldPitchEngine(ctx.sampleRate);
         this.mpm = PitchDetector.forFloat32Array(2048);
-        this.hpf = new Practice.ButterworthHPF4(ctx.sampleRate, 145);
+        this.hpf = new Practice.ButterworthHPF4(ctx.sampleRate, 125);
         this.buf4096 = new Float32Array(4096);
         this.buf2048 = new Float32Array(2048);
         this.resetFilters();
@@ -388,7 +388,7 @@
         const rms = Math.sqrt(sq / filt.length);
         if (rms > 0.0014) {
           const [f, q] = this.mpm.findPitch(filt, sr);
-          if (f >= 180 && f <= 2650 && q >= 0.8 && Number.isFinite(f)) {
+          if (f >= 155 && f <= 2650 && q >= 0.8 && Number.isFinite(f)) {
             const m = Practice.hzToMidi(f, this.a4);
             this.quietFrames = 0;
             this.recentMidi.push(m);

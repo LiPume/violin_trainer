@@ -79,7 +79,7 @@ class Ensemble {
     private val co = DoubleArray(halfN) { cos(2.0 * PI * it / fftSize) }
     private val si = DoubleArray(halfN) { -sin(2.0 * PI * it / fftSize) }
     private val binHz = RATE.toDouble() / fftSize
-    private val hpf = ButterworthHpf4(RATE.toDouble(), 165.0)
+    private val hpf = ButterworthHpf4(RATE.toDouble(), 135.0)
 
     private var prevSample = 0.0
     private var pos = 0
@@ -150,7 +150,7 @@ class Ensemble {
         for (i in 0 until HOP) {
             val raw = block[i] / 32768.0
             val hp = hpf.process(raw)
-            val pe = hp - 0.55 * prevSample
+            val pe = hp - 0.35 * prevSample
             prevSample = hp
             samples[shift + i] = pe
             power += pe * pe
@@ -181,7 +181,7 @@ class Ensemble {
             sal[i] = max(0.0, mag[i] - 0.85 * broad)
         }
 
-        val loB = (185.0 / binHz).toInt()
+        val loB = (155.0 / binHz).toInt()
         val hiB = min(halfN - 3, ceil(2650.0 / binHz).toInt())
         val searchTop = min(halfN - 2, 1300)
         var top = 1e-8
@@ -192,7 +192,7 @@ class Ensemble {
         var peakCount = 0
         for (k in loB + 1 until hiB - 1) {
             val v = sal[k]
-            if (v > 0.07 * top && v > sal[k - 1] && v >= sal[k + 1]) {
+            if (v > 0.06 * top && v > sal[k - 1] && v >= sal[k + 1]) {
                 if (peakCount < peakBins.size) {
                     peakBins[peakCount++] = k
                 } else {
@@ -204,18 +204,18 @@ class Ensemble {
         }
         if (peakCount == 0) return emptyFrame(true)
 
-        val topPeaks = peakBins.copyOf(peakCount).sortedByDescending { sal[it] }.take(14)
+        val topPeaks = peakBins.copyOf(peakCount).sortedByDescending { sal[it] }.take(16)
         val lockHz = if (mode > 0) hz(mode.toDouble(), ref) else 0.0
-        val rawCands = ArrayList<Double>(42)
+        val rawCands = ArrayList<Double>(64)
         for (k in topPeaks) {
             val f = refinePeak(k)
-            for (div in 1..3) {
+            for (div in 1..4) {
                 val fc = f / div
-                if (fc < 185.0 || fc > 2650.0) continue
-                if (lockHz > 0.0 && abs(1200.0 * log2(fc / lockHz)) > 150.0) continue
+                if (fc < 155.0 || fc > 2650.0) continue
+                if (lockHz > 0.0 && abs(1200.0 * log2(fc / lockHz)) > 250.0) continue
                 if (mode == 0) {
                     val m = midi(fc, ref)
-                    if (abs(m - target(m, 0)) > 1.35) continue
+                    if (abs(m - target(m, 0)) > 1.6) continue
                 }
                 rawCands.add(fc)
             }
@@ -227,8 +227,10 @@ class Ensemble {
             if (cands.isEmpty() || 1200.0 * log2(fc / cands.last()) > 25.0) cands.add(fc)
         }
 
+        val scoredFe = DoubleArray(cands.size)
+        val scoredSc = DoubleArray(cands.size)
+        var scoredCount = 0
         var bestScore = 0.0
-        var runnerScore = 0.0
         var bestF0 = 0.0
 
         for (f0 in cands) {
@@ -248,11 +250,11 @@ class Ensemble {
                 var j = li
                 for (b in li + 1..ri) if (sal[b] > sal[j]) j = b
                 val mVal = sal[j] / top
-                if (mVal < 0.04 || sal[j] < sal[j - 1] || sal[j] < sal[j + 1]) continue
+                if (mVal < 0.035 || sal[j] < sal[j - 1] || sal[j] < sal[j + 1]) continue
                 val pf = refinePeak(j) / h
-                if (abs(pf - f0) > max(2.5, f0 * 0.012)) continue
+                if (abs(pf - f0) > max(2.5, f0 * 0.013)) continue
                 if (h == 1) f1 = mVal
-                val hw = 1.0 / h.toDouble().pow(0.55)
+                val hw = 1.0 / h.toDouble().pow(0.52)
                 val contrib = min(mVal, 1.0) * hw
                 sc += contrib + 0.06 * hw
                 ws += contrib
@@ -262,19 +264,22 @@ class Ensemble {
             }
             if (hh < 2 && f1 < 0.65) continue
 
-            // Sub-harmonic octave suppression
-            if (f0 >= 370.0) {
+            // Sub-harmonic octave suppression (keeps G3 196Hz from jumping up an octave to G4 392Hz)
+            if (f0 >= 310.0) {
                 val sf = f0 * 0.5
                 var so = 0.0
+                var oddHits = 0
                 for (oh in intArrayOf(1, 3, 5)) {
                     val cb = (oh * sf / binHz).roundToInt()
                     if (cb + 2 < halfN) {
                         var mx = 0.0
                         for (b in max(1, cb - 2)..cb + 2) if (sal[b] > mx) mx = sal[b]
-                        so += mx / top
+                        val mNorm = mx / top
+                        so += mNorm
+                        if (mNorm > 0.1) oddHits++
                     }
                 }
-                if (so > 0.42) sc *= 0.62
+                if (so > 0.34 || oddHits >= 2) sc *= 0.58
             }
 
             if (hiH >= 2) sc *= 1.14
@@ -285,14 +290,31 @@ class Ensemble {
             }
 
             val fe = if (ws > 0.0) fs / ws else f0
+            scoredFe[scoredCount] = fe
+            scoredSc[scoredCount] = sc
+            scoredCount++
             if (sc > bestScore) {
-                if (bestF0 > 0.0 && abs(1200.0 * log2(fe / bestF0)) > 80.0) {
-                    runnerScore = max(runnerScore, bestScore)
-                }
                 bestScore = sc
                 bestF0 = fe
-            } else if (bestF0 > 0.0 && abs(1200.0 * log2(fe / bestF0)) > 80.0) {
-                runnerScore = max(runnerScore, sc)
+            }
+        }
+
+        // Ignore own harmonic/sub-harmonic shadows when computing competing-instrument runnerScore
+        val harmonicRatios = doubleArrayOf(0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 1.5, 2.0, 3.0, 4.0)
+        var runnerScore = 0.0
+        if (bestF0 > 0.0) {
+            for (i in 0 until scoredCount) {
+                val fe = scoredFe[i]
+                if (abs(1200.0 * log2(fe / bestF0)) <= 80.0) continue
+                val ratio = fe / bestF0
+                var isOwnHarmonic = false
+                for (hr in harmonicRatios) {
+                    if (abs(1200.0 * log2(ratio / hr)) <= 65.0) {
+                        isOwnHarmonic = true
+                        break
+                    }
+                }
+                if (!isOwnHarmonic && scoredSc[i] > runnerScore) runnerScore = scoredSc[i]
             }
         }
 

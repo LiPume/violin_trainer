@@ -140,6 +140,45 @@ test("NearFieldPitchEngine rejects heavy <185Hz ensemble rumble and locks near-f
   assert.ok(Math.abs(last.midi - 69.18) < 0.05);
 });
 
+test("NearFieldPitchEngine locks G-string (172-196Hz, even weak/missing fundamental) & E5 while still rejecting competing instruments", () => {
+  const sr = 48000;
+  const run = (f0, harms, noiseFn = null) => {
+    const eng = new Practice.NearFieldPitchEngine(sr);
+    const n = Math.floor(sr * 0.45);
+    const sig = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      let s = 0;
+      harms.forEach((a, idx) => { s += a * Math.sin(2 * Math.PI * f0 * (idx + 1) * t); });
+      if (noiseFn) s += noiseFn(t);
+      sig[i] = s * 0.15;
+    }
+    let last = null;
+    for (let off = 0; off + 4096 <= n; off += 960) {
+      last = eng.analyze(sig.subarray(off, off + 4096), { sr, a4: 440, mode: -1, trackLock: true, isFullWindow: true });
+    }
+    return last;
+  };
+  const gWeak = run(196.0, [0.04, 1.0, 0.9, 0.6, 0.4, 0.25]);
+  assert.equal(gWeak.noisy, false);
+  assert.ok(Math.abs(gWeak.freq - 196.0) < 0.8, `G3 weak F1 got ${gWeak.freq}`);
+
+  const gFlat = run(184.0, [0.12, 1.0, 0.85, 0.5, 0.35]);
+  assert.equal(gFlat.noisy, false);
+  assert.ok(Math.abs(gFlat.freq - 184.0) < 0.8, `G3 flat got ${gFlat.freq}`);
+
+  const gRumble = run(196.0, [0.1, 1.0, 0.85, 0.5], (t) => 1.8 * Math.sin(2 * Math.PI * 98 * t));
+  assert.equal(gRumble.noisy, false);
+  assert.ok(Math.abs(gRumble.freq - 196.0) < 0.8, `G3+rumble got ${gRumble.freq}`);
+
+  const competing = run(196.0, [0.1, 0.6, 0.5, 0.3], (t) => 0.7 * Math.sin(2 * Math.PI * 466.16 * t) + 0.5 * Math.sin(2 * Math.PI * 932.32 * t));
+  assert.equal(competing.noisy, true);
+
+  const e5 = run(659.25, [1.0, 0.7, 0.4, 0.2]);
+  assert.equal(e5.noisy, false);
+  assert.ok(Math.abs(e5.freq - 659.25) < 1.5, `E5 got ${e5.freq}`);
+});
+
 test("ScoreFollower tempo mode advances smoothly beat-by-beat (including 6/8 Snow Waltz grid) without waiting for pitch", () => {
   const grid = Practice.parseMeterGrid("6/8");
   assert.equal(grid.pulsesPerBar, 6);

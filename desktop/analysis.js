@@ -206,7 +206,7 @@
       for (let i = 0; i < this.winLen; i++) {
         this.hann[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (this.winLen - 1));
       }
-      this.hpf = new ButterworthHPF4(this.internalSr, 165);
+      this.hpf = new ButterworthHPF4(this.internalSr, 135);
       this.mag = new Float64Array(this.fftN >> 1);
       this.sal = new Float64Array(this.fftN >> 1);
       this.ring = new Float32Array(this.winLen);
@@ -266,19 +266,24 @@
       let frame;
       let rms = 0;
       if (isFullWindow) {
-        const hpf = new ButterworthHPF4(this.internalSr, 165);
-        const n = Math.min(this.winLen, x16.length);
+        // Warm up 4th-order HPF across the full available resampled buffer (e.g. 1365 samples @ 16kHz from 4096 @ 48kHz)
+        // so the last 1024 samples are steady-state with zero startup transient distortion on low G-string (196 Hz).
+        const hpf = new ButterworthHPF4(this.internalSr, 135);
         frame = new Float32Array(this.winLen);
         let prev = 0;
-        const offset = x16.length - n;
-        for (let i = 0; i < n; i++) {
-          const v = hpf.processSample(x16[offset + i]);
-          const pe = v - 0.55 * prev;
+        const total = x16.length;
+        const startOut = Math.max(0, total - this.winLen);
+        for (let i = 0; i < total; i++) {
+          const v = hpf.processSample(x16[i]);
+          const pe = v - 0.35 * prev;
           prev = v;
-          frame[this.winLen - n + i] = pe;
-          rms += pe * pe;
+          if (i >= startOut) {
+            const dst = this.winLen - (total - startOut) + (i - startOut);
+            frame[dst] = pe;
+            rms += pe * pe;
+          }
         }
-        rms = Math.sqrt(rms / Math.max(1, n));
+        rms = Math.sqrt(rms / Math.max(1, total - startOut));
       } else {
         const step = Math.min(this.winLen, x16.length);
         if (step < this.winLen) {
@@ -287,7 +292,7 @@
         const base = this.winLen - step;
         for (let i = 0; i < step; i++) {
           const v = this.hpf.processSample(x16[x16.length - step + i]);
-          const pe = v - 0.55 * this.prevSample;
+          const pe = v - 0.35 * this.prevSample;
           this.prevSample = v;
           this.ring[base + i] = pe;
           rms += pe * pe;
@@ -328,7 +333,7 @@
         sal[i] = v > 0 ? v : 0;
       }
 
-      const loB = Math.floor(185 / this.binHz);
+      const loB = Math.floor(155 / this.binHz);
       const hiB = Math.min(halfN - 3, Math.ceil(2650 / this.binHz));
       const maxSearch = Math.min(halfN - 2, 1300);
       let top = 1e-8;
@@ -338,24 +343,24 @@
       const peakList = [];
       for (let k = loB + 1; k < hiB - 1; k++) {
         const v = sal[k];
-        if (v > 0.07 * top && v > sal[k - 1] && v >= sal[k + 1]) {
+        if (v > 0.06 * top && v > sal[k - 1] && v >= sal[k + 1]) {
           peakList.push(k);
         }
       }
       peakList.sort((a, b) => sal[b] - sal[a]);
-      const topPeaks = peakList.slice(0, 14);
+      const topPeaks = peakList.slice(0, 16);
 
       const lockHz = mode > 0 ? midiToHz(mode, a4) : 0;
       const candHz = [];
       for (let p = 0; p < topPeaks.length; p++) {
         const f = this._refine(spec, topPeaks[p]);
-        for (let div = 1; div <= 3; div++) {
+        for (let div = 1; div <= 4; div++) {
           const fc = f / div;
-          if (fc < 185 || fc > 2650) continue;
-          if (lockHz > 0 && Math.abs(1200 * Math.log2(fc / lockHz)) > 150) continue;
+          if (fc < 155 || fc > 2650) continue;
+          if (lockHz > 0 && Math.abs(1200 * Math.log2(fc / lockHz)) > 250) continue;
           if (mode === 0) {
             const m = hzToMidi(fc, a4);
-            if (Math.abs(m - targetKeyFor(m, 0)) > 1.35) continue;
+            if (Math.abs(m - targetKeyFor(m, 0)) > 1.6) continue;
           }
           candHz.push(fc);
         }
@@ -368,8 +373,8 @@
         }
       }
 
+      const scored = [];
       let bestScore = 0;
-      let runnerScore = 0;
       let bestF0 = 0;
 
       for (let ci = 0; ci < dedup.length; ci++) {
@@ -390,11 +395,11 @@
           let j = li;
           for (let b = li + 1; b <= ri; b++) if (sal[b] > sal[j]) j = b;
           const mag = sal[j] / top;
-          if (mag < 0.04 || sal[j] < sal[j - 1] || sal[j] < sal[j + 1]) continue;
+          if (mag < 0.035 || sal[j] < sal[j - 1] || sal[j] < sal[j + 1]) continue;
           const pf = this._refine(spec, j) / h;
-          if (Math.abs(pf - f0) > Math.max(2.5, f0 * 0.012)) continue;
+          if (Math.abs(pf - f0) > Math.max(2.5, f0 * 0.013)) continue;
           if (h === 1) f1 = mag;
-          const hw = 1 / Math.pow(h, 0.55);
+          const hw = 1 / Math.pow(h, 0.52);
           const contrib = Math.min(mag, 1.0) * hw;
           sc += contrib + 0.06 * hw;
           ws += contrib;
@@ -404,19 +409,22 @@
         }
         if (hh < 2 && f1 < 0.65) continue;
 
-        // Sub-harmonic octave check
-        if (f0 >= 370) {
+        // Sub-harmonic octave check (protects G-string 196Hz from jumping up an octave to G4 392Hz)
+        if (f0 >= 310) {
           const sf = f0 * 0.5;
           let so = 0;
+          let oddHits = 0;
           for (const oh of [1, 3, 5]) {
             const cb = Math.round((oh * sf) / this.binHz);
             if (cb + 2 < halfN) {
               let mx = 0;
               for (let b = Math.max(1, cb - 2); b <= cb + 2; b++) if (sal[b] > mx) mx = sal[b];
-              so += mx / top;
+              const mNorm = mx / top;
+              so += mNorm;
+              if (mNorm > 0.1) oddHits++;
             }
           }
-          if (so > 0.42) sc *= 0.62;
+          if (so > 0.34 || oddHits >= 2) sc *= 0.58;
         }
 
         if (hiH >= 2) sc *= 1.14;
@@ -426,14 +434,30 @@
           else if (cd < 120) sc *= 1.08;
         }
         const fe = ws > 0 ? fs / ws : f0;
+        scored.push({ fe, sc });
         if (sc > bestScore) {
-          if (bestF0 > 0 && Math.abs(1200 * Math.log2(fe / bestF0)) > 80) {
-            runnerScore = Math.max(runnerScore, bestScore);
-          }
           bestScore = sc;
           bestF0 = fe;
-        } else if (bestF0 > 0 && Math.abs(1200 * Math.log2(fe / bestF0)) > 80) {
-          runnerScore = Math.max(runnerScore, sc);
+        }
+      }
+
+      // Compute true competing-instrument runnerScore while IGNORING harmonic/sub-harmonic shadows of bestF0 itself!
+      // (Previously G3's own 2nd/3rd harmonics 392/588Hz and E5's own 1/2 subharmonic fought bestF0 as fake "competitors".)
+      const harmonicRatios = [0.25, 1 / 3, 0.5, 2 / 3, 1.5, 2.0, 3.0, 4.0];
+      let runnerScore = 0;
+      if (bestF0 > 0) {
+        for (const item of scored) {
+          const centsDiff = Math.abs(1200 * Math.log2(item.fe / bestF0));
+          if (centsDiff <= 80) continue;
+          const ratio = item.fe / bestF0;
+          let isOwnHarmonic = false;
+          for (const hr of harmonicRatios) {
+            if (Math.abs(1200 * Math.log2(ratio / hr)) <= 65) {
+              isOwnHarmonic = true;
+              break;
+            }
+          }
+          if (!isOwnHarmonic && item.sc > runnerScore) runnerScore = item.sc;
         }
       }
 
