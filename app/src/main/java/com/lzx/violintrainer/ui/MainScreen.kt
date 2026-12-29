@@ -37,6 +37,16 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
 
     private fun asset(file: String) = host.assets.open(file).bufferedReader().use { it.readText() }
     private fun importedDir() = File(host.noBackupFilesDir, "library").apply { mkdirs() }
+    private val defaultSyncUrl: String = runCatching { asset("library/sync_default.txt").trim() }.getOrDefault("")
+    private var initialCloudSyncDone = false
+    private var syncingCloud = false
+    private var taskActive = false
+    private var taskPct = 0
+    private var taskStage = ""
+    private var taskDetail = ""
+    private var taskBanner: LinearLayout? = null
+    private var taskLabel: TextView? = null
+    private var taskBar: ProgressBar? = null
 
     private val scores = buildList<Score> {
         runCatching { host.assets.list("library") }.getOrNull().orEmpty()
@@ -150,6 +160,10 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         }
         show()
         afterPermission?.let { afterPermission = null; it() }
+        if (!initialCloudSyncDone && CloudSync.loadConfig(prefs, defaultSyncUrl).loggedIn) {
+            initialCloudSyncDone = true
+            triggerCloudSync(silent = true)
+        }
     }
 
     fun pause() {
@@ -216,40 +230,278 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     }
 
     private fun extraSettingsDialog() {
-        val items = arrayOf("配置电脑 AI 识谱服务 (homr)", "开源许可与版本信息 (v2.1.0)")
-        AlertDialog.Builder(host).setTitle("弦音设置").setItems(items) { _, i ->
-            if (i == 0) configureOmrServer() else showLicenses()
+        val items = arrayOf(
+            "☁️ 个人云同步账户（电脑 ⇄ 手机互通）",
+            "📡 配置电脑高精度引擎（本机离线 vs 连电脑区别）",
+            "开源许可与版本信息 (v3.0.0)"
+        )
+        AlertDialog.Builder(host).setTitle("弦音 3.0 设置").setItems(items) { _, i ->
+            when (i) {
+                0 -> showCloudSyncDialog()
+                1 -> showEngineCompareDialog()
+                else -> showLicenses()
+            }
         }.show()
+    }
+
+    private fun showEngineCompareDialog() {
+        val connected = omrServerUrl.isNotBlank()
+        val msg = buildString {
+            append("【手机本机离线模式】\n")
+            append("• 无需联网、不依赖电脑，直接拍清晰的黑白印刷谱即可识别。\n")
+            append("• 局限：不支持抖音/B站链接转谱，遇到手写指法或复杂 PDF 准确率有限。\n\n")
+            append("【连接电脑高精度 AI 引擎】\n")
+            append("• 同一 Wi-Fi 下调用电脑端 AI 识谱（96–100% 准确），完美去手写笔记、支持多页 PDF，并支持抖音/B站视频贴谱与听音扒谱。\n\n")
+            append(if (connected) "当前状态：已配置电脑地址 $omrServerUrl" else "当前状态：手机纯离线模式")
+        }
+        AlertDialog.Builder(host)
+            .setTitle("本机离线 vs 连电脑有什么区别？")
+            .setMessage(msg)
+            .setPositiveButton(if (connected) "修改电脑地址" else "去连接电脑") { _, _ -> configureOmrServer() }
+            .setNegativeButton("知道了", null)
+            .show()
     }
 
     private fun configureOmrServer() {
         val box = host.stack().apply { pad(18, 10) }
-        box.put(host.label("输入电脑端「手机识谱」显示的局域网地址（例如 http://192.168.1.39:8766）。留空则使用本机离线识谱。", 14, Muted))
+        box.put(host.label("输入电脑端右上角「📡 手机连接」显示的局域网地址（例如 http://192.168.1.39:8766）。留空则使用手机本机离线扫谱。", 14, Muted))
         val edit = EditText(host).apply {
             hint = "http://192.168.x.x:8766"
             setText(omrServerUrl)
             isSingleLine = true
         }
         box.put(edit, top = 10)
-        AlertDialog.Builder(host).setTitle("AI 高精度识谱服务 (可选)").setView(box)
+        AlertDialog.Builder(host).setTitle("连接电脑高精度引擎").setView(box)
             .setNegativeButton("取消", null)
-            .setNeutralButton("清空") { _, _ -> omrServerUrl = ""; message("已切换为纯离线识谱") }
+            .setNeutralButton("切回离线") { _, _ -> omrServerUrl = ""; show(); message("已切换为手机本机离线模式") }
             .setPositiveButton("保存") { _, _ ->
                 omrServerUrl = edit.text.toString()
-                message(if (omrServerUrl.isEmpty()) "已设为离线识谱" else "已保存 AI 识谱地址")
+                show()
+                message(if (omrServerUrl.isEmpty()) "已设为本机离线模式" else "已连接电脑高精度引擎")
             }.show()
     }
 
     private fun showLicenses() {
-        val names = arrayOf("TarsosDSP 2.6.0 · GPL v3", "Bravura 乐谱字体 · SIL OFL", "弦音 2.1.0 功能说明")
-        AlertDialog.Builder(host).setTitle("弦音 2.1.0").setItems(names) { _, i ->
+        val names = arrayOf("TarsosDSP 2.6.0 · GPL v3", "Bravura 乐谱字体 · SIL OFL", "弦音 3.0.0 新特性")
+        AlertDialog.Builder(host).setTitle("弦音 3.0.0").setItems(names) { _, i ->
             val txt = when (i) {
                 0 -> "Joren Six · github.com/JorenSix/TarsosDSP\n" + asset("TarsosDSP-LICENSE.txt")
                 1 -> asset("Bravura-LICENSE.txt")
-                else -> "弦音 2.1.0：打开即自动拾音大字变绿调音盘（音名/唱名一键切换）、12 大调与 7 小调温暖弦乐领奏/Drone 音阶陪练、排练抗干扰近场引擎、全格式乐谱导入、音高实时跟谱、暂停续录与月历打卡。"
+                else -> "弦音 3.0.0：全新紧凑多彩工作台、电脑⇄手机多端账户云同步（曲谱与练习日历自动互通）、实时百分比进度条、识别结果汇报卡、音视双模链接转谱、大字居中变绿调音盘、12 大调/7 小调音阶发声陪练与排练抗干扰近场引擎。"
             }
             AlertDialog.Builder(host).setTitle(names[i]).setMessage(txt).setPositiveButton("关闭", null).show()
         }.show()
+    }
+
+    private fun updateTaskProgress(pct: Int, stage: String, detail: String = "") {
+        taskActive = true
+        taskPct = pct.coerceIn(2, 100)
+        taskStage = stage
+        taskDetail = detail
+        post {
+            if (closed) return@post
+            taskBanner?.visibility = VISIBLE
+            taskLabel?.text = if (detail.isNotBlank()) "$stage ($taskPct%) · $detail" else "$stage ($taskPct%)"
+            taskBar?.progress = taskPct
+        }
+    }
+
+    private fun hideTaskProgress() {
+        taskActive = false
+        post {
+            if (closed) return@post
+            taskBanner?.visibility = GONE
+        }
+    }
+
+    private fun showCloudSyncDialog() {
+        val cfg = CloudSync.loadConfig(prefs, defaultSyncUrl)
+        if (cfg.loggedIn) {
+            val box = host.stack().apply { pad(18, 12) }
+            box.put(host.label("账号：${CloudSync.maskAccount(cfg.account)}", 16, Navy, true).apply { gravity = Gravity.START })
+            box.put(host.label("服务器：${cfg.serverUrl}", 13, Muted).apply { gravity = Gravity.START }, top = 4)
+            box.put(
+                host.label(
+                    "上次同步：${cfg.lastSyncLabel.ifBlank { "等待首次同步" }} · 自动同步曲谱与每日练琴打卡",
+                    13, Green
+                ).apply { gravity = Gravity.START },
+                top = 6
+            )
+            AlertDialog.Builder(host)
+                .setTitle("☁️ 云端账户已连接")
+                .setView(box)
+                .setPositiveButton("⟳ 立即双向同步") { _, _ -> triggerCloudSync(silent = false) }
+                .setNeutralButton("退出账号") { _, _ ->
+                    CloudSync.logout(prefs)
+                    show()
+                    message("已退出云同步账号")
+                }
+                .setNegativeButton("关闭", null)
+                .show()
+            return
+        }
+
+        val box = host.stack().apply { pad(18, 10) }
+        box.put(host.label("登录后，电脑端识别和修改的新谱、以及手机端的练习日历会自动双向互通。", 13, Muted).apply { gravity = Gravity.START })
+        val urlInput = EditText(host).apply {
+            hint = "云同步服务器地址 (https://.../violin-api)"
+            setText(cfg.serverUrl)
+            isSingleLine = true
+        }
+        val accInput = EditText(host).apply {
+            hint = "账号（手机号或用户名）"
+            setText(cfg.account)
+            isSingleLine = true
+        }
+        val pwdInput = EditText(host).apply {
+            hint = "密码"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+        }
+        box.put(urlInput, top = 8)
+        box.put(accInput, top = 6)
+        box.put(pwdInput, top = 6)
+
+        fun doAuth(isRegister: Boolean) {
+            val sUrl = urlInput.text.toString().trim()
+            val acc = accInput.text.toString().trim()
+            val pwd = pwdInput.text.toString()
+            if (sUrl.isEmpty() || acc.isEmpty() || pwd.isEmpty()) {
+                message("请填写服务器地址、账号和密码")
+                return
+            }
+            message(if (isRegister) "正在注册账号…" else "正在登录云同步…")
+            io.execute {
+                val res = runCatching { CloudSync.login(prefs, sUrl, acc, pwd, isRegister) }
+                post {
+                    if (closed) return@post
+                    if (res.isSuccess) {
+                        message("登录成功，正在双向同步曲库与日历…")
+                        show()
+                        triggerCloudSync(silent = false)
+                    } else {
+                        message("登录失败：${res.exceptionOrNull()?.message ?: "请检查网络或账号密码"}")
+                    }
+                }
+            }
+        }
+
+        AlertDialog.Builder(host)
+            .setTitle("☁️ 登录弦音云同步")
+            .setView(box)
+            .setPositiveButton("登录并同步") { _, _ -> doAuth(false) }
+            .setNeutralButton("注册新账号") { _, _ -> doAuth(true) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun triggerCloudSync(silent: Boolean) {
+        if (syncingCloud) return
+        val cfg = CloudSync.loadConfig(prefs, defaultSyncUrl)
+        if (!cfg.loggedIn) {
+            if (!silent) showCloudSyncDialog()
+            return
+        }
+        syncingCloud = true
+        if (!silent) updateTaskProgress(35, "正在与云端双向同步曲谱与练习日历…", cfg.account)
+        io.execute {
+            val locals = mutableListOf<CloudSync.LocalScorePayload>()
+            // Gather user imported XMLs
+            importedDir().listFiles()?.filter { it.extension == "xml" }?.forEach { f ->
+                runCatching {
+                    val xml = f.readText()
+                    val sc = importScore(xml, f.nameWithoutExtension)
+                    val sid = if (f.nameWithoutExtension.startsWith("xy_")) f.nameWithoutExtension else CloudSync.stableSyncId(sc.title)
+                    locals.add(CloudSync.LocalScorePayload(sid, sc.title, xml, f.lastModified()))
+                }
+            }
+            // Gather preloaded personal library XMLs (if present in personal build)
+            runCatching { host.assets.list("library") }.getOrNull().orEmpty()
+                .filter { it.endsWith(".musicxml") || it.endsWith(".xml") }
+                .forEach { fn ->
+                    runCatching {
+                        val xml = asset("library/$fn")
+                        val title = fn.substringBeforeLast('.')
+                        val sc = importScore(xml, "lib-$title", title)
+                        val sid = CloudSync.stableSyncId(sc.title)
+                        if (locals.none { it.id == sid }) {
+                            locals.add(CloudSync.LocalScorePayload(sid, sc.title, xml, 1_700_000_000_000L))
+                        }
+                    }
+                }
+
+            val outcome = CloudSync.syncNow(prefs, importedDir(), locals, defaultSyncUrl)
+            var updatedCount = 0
+            if (outcome.ok) {
+                for (item in outcome.importedScores) {
+                    val safeId = item.id.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                    val targetFile = File(importedDir(), "$safeId.xml")
+                    if (item.deleted) {
+                        if (targetFile.exists()) { targetFile.delete(); updatedCount++ }
+                        continue
+                    }
+                    if (!item.xml.contains("<score-partwise")) continue
+                    if (targetFile.exists() && targetFile.lastModified() >= item.updatedAt) continue
+                    runCatching {
+                        importScore(item.xml, safeId, item.title)
+                        targetFile.writeText(item.xml)
+                        targetFile.setLastModified(item.updatedAt)
+                        updatedCount++
+                    }
+                }
+            }
+
+            post {
+                syncingCloud = false
+                if (!silent) hideTaskProgress()
+                if (closed) return@post
+                if (outcome.ok) {
+                    if (updatedCount > 0) reloadScoresFromDisk()
+                    show()
+                    if (!silent) {
+                        message(
+                            if (updatedCount > 0 || outcome.mergedDays > 0)
+                                "同步完成 · 更新 $updatedCount 首曲谱、${outcome.mergedDays} 天练习记录"
+                            else "同步完成 · 手机与电脑数据已一致"
+                        )
+                    }
+                } else if (!silent) {
+                    message("云同步失败：${outcome.error}")
+                }
+            }
+        }
+    }
+
+    private fun reloadScoresFromDisk() {
+        val currentId = scores.getOrNull(choice)?.id
+        val rebuilt = buildList<Score> {
+            val seenTitles = mutableSetOf<String>()
+            importedDir().listFiles()?.filter { it.extension == "xml" }?.sortedByDescending { it.lastModified() }
+                ?.take(200)?.forEach { file ->
+                    runCatching { importScore(file.readText(), file.nameWithoutExtension) }.getOrNull()?.let {
+                        seenTitles.add(it.title)
+                        add(it)
+                    }
+                }
+            runCatching { host.assets.list("library") }.getOrNull().orEmpty()
+                .filter { it.endsWith(".musicxml") || it.endsWith(".xml") }
+                .sorted()
+                .forEach { fn ->
+                    runCatching {
+                        val text = asset("library/$fn")
+                        importScore(text, "lib-${fn.substringBeforeLast('.')}", fn.substringBeforeLast('.'))
+                    }.getOrNull()?.let { if (seenTitles.add(it.title)) add(it) }
+                }
+            add(score("Ode", "欢乐颂", asset("ode_to_joy.csv")))
+            val drills = asset("kreutzer.csv")
+            listOf("分弓", "连弓", "混合节奏", "长音与揉弦").forEachIndexed { i, title ->
+                add(score("ABCD"[i].toString(), "克莱采尔 · $title", drills))
+            }
+        }
+        scores.clear()
+        scores.addAll(rebuilt)
+        val idx = scores.indexOfFirst { it.id == currentId }
+        choice = if (idx >= 0) idx else 0
     }
 
     private fun tabs() {
@@ -307,19 +559,52 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         }
         head.cell(host.label(pageTitle, 23, Ink, true).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
         if (page == 0) {
-            head.put(host.action(if (showSolfege) "唱名" else "音名", BlueSoft, Blue, 13, 0, 10) {
+            head.put(host.action(if (showSolfege) "唱名" else "音名", BlueSoft, Blue, 13, BlueBorder, 10) {
                 showSolfege = !showSolfege
                 prefs.edit().putBoolean("show_solfege", showSolfege).apply()
                 show()
-            }, w = 58)
+            }, w = 56)
             head.put(host.action("±$tolerance¢", White, Blue, 13, Stroke, 10) {
                 tolerance = if (tolerance == 10) 5 else 10
                 saveInt("tolerance", tolerance)
                 show()
-            }, w = 62, start = 5)
+            }, w = 60, start = 5)
+        } else {
+            val syncCfg = CloudSync.loadConfig(prefs, defaultSyncUrl)
+            head.put(
+                host.action(
+                    if (syncCfg.loggedIn) "☁️ 已同步" else "☁️ 云同步",
+                    if (syncCfg.loggedIn) GreenSoft else BlueSoft,
+                    if (syncCfg.loggedIn) Green else Blue,
+                    12,
+                    if (syncCfg.loggedIn) GreenBorder else BlueBorder,
+                    10
+                ) { showCloudSyncDialog() },
+                w = 88
+            )
         }
-        head.put(host.action("A4 $ref", White, Navy, 13, Stroke, 10) { settingsDialog() }, w = 78, start = 5)
+        head.put(host.action("A4 $ref", White, Navy, 13, Stroke, 10) { settingsDialog() }, w = 74, start = 5)
         put(head, w = maxWidth)
+
+        // Global real-time task progress banner (never leaves the user wondering!)
+        taskBanner = host.stack().apply {
+            background = host.panel(Navy, 12)
+            pad(12, 8)
+            visibility = if (taskActive) VISIBLE else GONE
+        }
+        taskLabel = host.label(
+            if (taskDetail.isNotBlank()) "$taskStage ($taskPct%) · $taskDetail" else "$taskStage ($taskPct%)",
+            12, White, true
+        ).apply { gravity = Gravity.START }
+        taskBar = ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = taskPct
+            progressTintList = android.content.res.ColorStateList.valueOf(Gold)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x33FFFFFF)
+        }
+        taskBanner!!.put(taskLabel!!)
+        taskBanner!!.put(taskBar!!, h = 6, top = 5)
+        put(taskBanner!!, w = maxWidth - 28, top = 2)
 
         scroll = ScrollView(host).apply { isVerticalScrollBarEnabled = false }
         body = host.stack().apply { pad(14, 4) }
@@ -725,16 +1010,23 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                     1003 -> "audio_only"
                     else -> "auto"
                 }
-                message("正在通过电脑 AI 解析链接并生成谱子（约 15–35 秒）…")
+                updateTaskProgress(8, "正在连接电脑解析链接…", "约 12–35 秒，实时推送进度")
                 io.execute {
                     val parsed = runCatching {
-                        val res = SheetScanner.transcribeMediaRemote(omrServerUrl, raw, mode)
+                        val res = SheetScanner.transcribeMediaRemote(omrServerUrl, raw, mode) { pct, stage, detail ->
+                            updateTaskProgress(pct, stage, detail)
+                        }
                         val score = saveImportedXml(res.musicXml, res.title)
-                        score to (if (res.modeUsed == "video_sheet") "视频画面识谱" else "听音扒谱草稿")
+                        Triple(
+                            score,
+                            if (res.modeUsed == "video_sheet") "🎬 视频画面乐谱 AI 识别" else "🎵 3.0 听音扒谱草稿",
+                            res.summary
+                        )
                     }
+                    hideTaskProgress()
                     post {
-                        val pair = parsed.getOrNull()
-                        if (pair != null) onScoreImported(Result.success(pair.first), pair.second)
+                        val tri = parsed.getOrNull()
+                        if (tri != null) onScoreImported(Result.success(tri.first), tri.second, tri.third)
                         else onScoreImported(Result.failure(parsed.exceptionOrNull() ?: Exception("链接解析失败")), "链接")
                     }
                 }
@@ -793,23 +1085,25 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     fun receivedImage(uri: Uri) {
         val fname = queryFileName(uri, "拍照乐谱.jpg")
         val title = fname.substringBeforeLast('.')
-        message(if (omrServerUrl.isNotEmpty()) "正在通过 AI 识谱引擎识别 $title…" else "正在离线识别乐谱图片 $title…")
+        updateTaskProgress(20, if (omrServerUrl.isNotEmpty()) "电脑高精度 AI 识谱中：$title" else "本机离线扫谱中：$title", "请稍候…")
         io.execute {
             val parsed = runCatching {
                 val bytes = host.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取图片")
                 val remoteXml = if (omrServerUrl.isNotEmpty()) SheetScanner.tryRemoteHomr(omrServerUrl, bytes, fname) else null
                 if (remoteXml != null) {
-                    saveImportedXml(remoteXml, title) to "homr AI"
+                    saveImportedXml(remoteXml, title) to "📷 电脑高精度 AI 识谱"
                 } else {
+                    updateTaskProgress(55, "本机离线扫谱解析中…", title)
                     val bmp = SheetScanner.decodeScaledBitmap(bytes) ?: error("图片解码失败")
                     try {
                         val out = SheetScanner.scanBitmapsOffline(listOf(bmp), title)
-                        saveImportedXml(out.musicXml, title) to "离线识别"
+                        saveImportedXml(out.musicXml, title) to "📱 本机离线扫谱"
                     } finally {
                         bmp.recycle()
                     }
                 }
             }
+            hideTaskProgress()
             post {
                 val pair = parsed.getOrNull()
                 if (pair != null) onScoreImported(Result.success(pair.first), pair.second)
@@ -821,24 +1115,26 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     fun receivedPdf(uri: Uri) {
         val fname = queryFileName(uri, "乐谱.pdf")
         val title = fname.substringBeforeLast('.')
-        message(if (omrServerUrl.isNotEmpty()) "正在通过 AI 识谱引擎识别 PDF：$title…" else "正在离线解析并识别 PDF：$title…")
+        updateTaskProgress(18, if (omrServerUrl.isNotEmpty()) "电脑高精度 AI 识别 PDF：$title" else "本机离线解析 PDF：$title", "逐页转图并识谱…")
         io.execute {
             val parsed = runCatching {
                 val bytes = host.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取 PDF")
                 val remoteXml = if (omrServerUrl.isNotEmpty()) SheetScanner.tryRemoteHomr(omrServerUrl, bytes, fname) else null
                 if (remoteXml != null) {
-                    saveImportedXml(remoteXml, title) to "homr AI"
+                    saveImportedXml(remoteXml, title) to "📄 电脑高精度 AI 识别 PDF"
                 } else {
+                    updateTaskProgress(55, "本机离线解析 PDF 页面…", title)
                     val pfd = host.contentResolver.openFileDescriptor(uri, "r") ?: error("无法打开 PDF")
                     val bitmaps = pfd.use { SheetScanner.decodePdfPages(it) }
                     try {
                         val out = SheetScanner.scanBitmapsOffline(bitmaps, title)
-                        saveImportedXml(out.musicXml, title) to "离线 PDF 识别"
+                        saveImportedXml(out.musicXml, title) to "📱 本机离线 PDF 扫谱"
                     } finally {
                         bitmaps.forEach { it.recycle() }
                     }
                 }
             }
+            hideTaskProgress()
             post {
                 val pair = parsed.getOrNull()
                 if (pair != null) onScoreImported(Result.success(pair.first), pair.second)
@@ -877,7 +1173,8 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     }
 
     private fun saveImportedXml(xmlData: String, titleHint: String): Score {
-        val id = "user" + System.currentTimeMillis()
+        val prelim = importScore(xmlData, "tmp", titleHint)
+        val id = CloudSync.stableSyncId(prelim.title)
         val result = importScore(xmlData, id, titleHint)
         val folder = importedDir()
         require((folder.list()?.size ?: 0) < 200) { "曲库已达 200 首上限，请先清理旧谱" }
@@ -885,10 +1182,11 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         return result
     }
 
-    private fun onScoreImported(res: Result<Score>, engineTag: String) {
+    private fun onScoreImported(res: Result<Score>, engineTag: String, extraSummary: String = "") {
         if (closed) return
         val item = res.getOrNull()
         if (item == null) { message("导入失败：${res.exceptionOrNull()?.message ?: "请检查乐谱文件"}"); return }
+        scores.removeAll { it.id == item.id }
         scores.add(0, item)
         if (recording || saving) return
         stopSound()
@@ -901,7 +1199,22 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         take = null
         report = null
         show()
-        message("已通过 $engineTag 导入「${item.title}」(${item.notes.size} 音)")
+        val barCnt = max(item.widths.size, item.notes.lastOrNull()?.bar ?: 0)
+        val detailMsg = buildString {
+            append("识别方式：$engineTag\n")
+            append("曲目名称：${item.title}\n")
+            append("识别规模：约 $barCnt 小节 · ${item.notes.size} 个音符\n")
+            if (extraSummary.isNotBlank()) append("\n$extraSummary\n")
+            append("\n已自动加入个人曲库，点击下方按钮立即开始跟谱练琴。")
+        }
+        AlertDialog.Builder(host)
+            .setTitle("✅ 乐谱识别完成")
+            .setMessage(detailMsg)
+            .setPositiveButton("🎻 立即开始练琴", null)
+            .show()
+        if (CloudSync.loadConfig(prefs, defaultSyncUrl).loggedIn) {
+            triggerCloudSync(silent = true)
+        }
     }
 
     // ==================== TAB 4: 练琴与实时跟谱 ====================
@@ -954,8 +1267,61 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         val here = token
         val selected = song
 
+        // Stock-Radar inspired compact deep-navy status strip + 3 vibrant quick-action cards!
+        if (!reviewMode && drill == null) {
+            val syncCfg = CloudSync.loadConfig(prefs, defaultSyncUrl)
+            val statusCard = host.stack().apply {
+                background = host.panel(Navy, 15)
+                pad(12, 10)
+            }
+            val topLine = host.stack(true)
+            val engineTxt = if (omrServerUrl.isNotBlank()) "🟢 已连电脑高精度 AI 引擎" else "🟡 本机离线模式（点此了解区别）"
+            topLine.cell(
+                host.label(engineTxt, 12, White, true).apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setOnClickListener { showEngineCompareDialog() }
+                },
+                1.6f
+            )
+            val syncTag = if (syncCfg.loggedIn) "☁️ ${CloudSync.maskAccount(syncCfg.account)}" else "☁️ 登录同步电脑"
+            topLine.put(
+                host.label(syncTag, 11, Gold, true).apply {
+                    setOnClickListener { showCloudSyncDialog() }
+                },
+                w = 112
+            )
+            statusCard.put(topLine)
+            body.put(statusCard)
+
+            val qaRow = host.stack(true)
+            qaRow.cell(
+                host.action("📷 扫谱/PDF", BlueSoft, Blue, 13, BlueBorder, 12) {
+                    if (!saving && !recording) showImportMenu()
+                },
+                1f, gap = 6, h = 44
+            )
+            qaRow.cell(
+                host.action("🎬 链接转谱", VioletSoft, Violet, 13, VioletBorder, 12) {
+                    if (!saving && !recording) showLinkTranscribeDialog()
+                },
+                1f, gap = 6, h = 44
+            )
+            qaRow.cell(
+                host.action(
+                    if (syncCfg.loggedIn) "⟳ 同步曲库" else "☁️ 同步账号",
+                    GreenSoft, Green, 13, GreenBorder, 12
+                ) {
+                    if (!saving && !recording) {
+                        if (syncCfg.loggedIn) triggerCloudSync(silent = false) else showCloudSyncDialog()
+                    }
+                },
+                1f, gap = 6, h = 44
+            )
+            body.put(qaRow, top = 8)
+        }
+
         body.put(
-            host.action("🎼 ${selected.title}   ▾", White, Navy, 18, Stroke, 14) {
+            host.action("🎼 ${selected.title}   ▾", White, Navy, 17, Stroke, 14) {
                 if (!recording && !saving) {
                     AlertDialog.Builder(host).setTitle("选择曲目（共 ${scores.size} 首）")
                         .setItems(scores.map { "${it.title}  (${it.notes.size} 音)" }.toTypedArray()) { _, index ->
@@ -966,11 +1332,12 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                         }.show()
                 }
             },
-            h = 50
+            h = 48,
+            top = if (!reviewMode && drill == null) 8 else 0
         )
 
         if (drill != null) {
-            body.put(host.action("← 返回全曲（当前为分段慢练）", BlueSoft, Blue, 14, 0, 12) {
+            body.put(host.action("← 返回全曲（当前为分段慢练）", BlueSoft, Blue, 14, BlueBorder, 12) {
                 if (!recording && !saving) {
                     stopSound(); drill = null; take = null; report = null; reviewMode = false
                     speed = prefs.getInt(song.id, song.tempo); show()
@@ -978,12 +1345,9 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             }, top = 8)
         } else if (!reviewMode) {
             val manage = host.stack(true)
-            manage.cell(host.action("＋ 导入乐谱", BlueSoft, Blue, 14, 0, 12) {
-                if (!saving && !recording) showImportMenu()
-            }, 1.25f)
-            manage.cell(host.action("选小节", White, Navy, 14, Stroke, 12) { chooseRange() }, 0.9f)
-            if (selected.id.startsWith("user")) {
-                manage.cell(host.action("移除", RedSoft, Red, 14, 0, 12) {
+            manage.cell(host.action("选小节练段", White, Navy, 13, Stroke, 11) { chooseRange() }, 1.1f)
+            if (selected.id.startsWith("user") || selected.id.startsWith("xy_")) {
+                manage.cell(host.action("移除曲谱", RedSoft, Red, 13, 0, 11) {
                     if (!saving && !recording) AlertDialog.Builder(host).setMessage("移除「${selected.title}」及其录音？")
                         .setNegativeButton("取消", null).setPositiveButton("移除") { _, _ ->
                             stopSound()
@@ -992,9 +1356,9 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                             scores.removeAt(choice); choice = 0; saveInt("score", 0)
                             take = null; report = null; speed = prefs.getInt(song.id, song.tempo); show()
                         }.show()
-                }, 0.7f)
+                }, 0.8f)
             }
-            body.put(manage, top = 8)
+            body.put(manage, top = 7)
         }
 
         if (!reviewMode) {
@@ -1322,7 +1686,10 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             edit.putInt("scsum-$today", prefs.getInt("scsum-$today", 0) + scoreVal)
                 .putInt("sccnt-$today", prefs.getInt("sccnt-$today", 0) + 1)
         }
-        edit.apply()
+        edit.putLong("day-ts-$today", System.currentTimeMillis()).apply()
+        if (CloudSync.loadConfig(prefs, defaultSyncUrl).loggedIn) {
+            triggerCloudSync(silent = true)
+        }
     }
 
     private fun calendarPage() {
@@ -1392,8 +1759,14 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         }
         detailCard.put(noteInput, top = 12)
         detailCard.put(host.action("保存当日笔记", Blue, White, 15, radius = 12) {
-            prefs.edit().putString("day-$dayKey-note", noteInput.text.toString()).apply()
+            prefs.edit()
+                .putString("day-$dayKey-note", noteInput.text.toString())
+                .putLong("day-ts-$dayKey", System.currentTimeMillis())
+                .apply()
             message("已保存 $dayKey 练琴笔记")
+            if (CloudSync.loadConfig(prefs, defaultSyncUrl).loggedIn) {
+                triggerCloudSync(silent = true)
+            }
         }, top = 10)
         body.put(detailCard, top = 12)
     }

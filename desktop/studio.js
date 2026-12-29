@@ -92,7 +92,9 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
 
   function saveDay(day, value) {
     try {
-      localStorage.setItem("practice-" + day, JSON.stringify(value));
+      const payload = { ...value, _updatedAt: Date.now() };
+      localStorage.setItem("practice-" + day, JSON.stringify(payload));
+      window.scheduleCloudSync?.();
       return true;
     } catch {
       toast("当前环境不支持本地保存");

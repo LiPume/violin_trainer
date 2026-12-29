@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 """
-弦音 (Violin Trainer 2.2) — 音视双模链接/视音频扒谱引擎 (Video Sheet + Violin Audio AMT).
+弦音 (Violin Trainer 3.0) — 音视双模链接/视音频扒谱引擎 (带流式实时进度 + 动态拍网小提琴听音引擎).
 
-支持输入:
-  - 抖音 / B站 / 小红书分享文案或链接 (自动提取 URL; 遇平台风控/验证码时绝不绕过, 友好提示改用本地视频)
-  - 本地视频或音频文件 (MP4 / MOV / MKV / WEBM / MP3 / M4A / WAV / FLAC)
-
-三种识别模式 (--mode):
-  - auto        : 智能双模 — 优先检测视频画面是否贴有五线谱; 有谱则自动抽帧去重+智能补谱号拼页+homr 高精度识谱;
-                  无贴谱或纯音频输入则自动切入小提琴单声部 Viterbi 听音扒谱生成规整草稿谱.
-  - video_sheet : 仅识别视频画面贴谱 (适合抖音/B站/小红书带谱演奏视频).
-  - audio_only  : 仅解析音频听音扒谱 (输出自动判调号、去揉弦切碎、拍数 100% 合法的小提琴旋律草稿谱).
-
-输出 JSON bundle:
-  { ok, engine, modeUsed, title, bpm, keyFifths, keyLabel, musicxml, pages, audioRef, summary }
+核心升级 (v3.0):
+  1. 实时流式进度输出 (__XY_PROGRESS__:{pct, stage, detail} -> stderr, 供 macOS 原生与 HTTP 异步队列实时刷新进度条).
+  2. 4 项小提琴听音准确度升级:
+     - HPSS 谐波-打击乐分离 (去除鼓点/踩镲/拨弦敲击瞬态) + 4 阶 185Hz Butterworth 高通 (切除贝斯/左手钢琴低音)
+     - 两阶段 Key-Aware Viterbi 单声部主旋律解码 (首轮判调号, 次轮给调内自然音施加先验权重压制伴奏串音)
+     - 动态节拍对齐 (用 librosa beat_times 做分段线性拍位映射, 自动适应 Rubato 渐快渐慢)
+     - 8 档强拍相位自动寻优 (自动找到最佳弱起/小节线对齐位置, 大幅削减跨小节切分延音线!)
 """
 
 import argparse
@@ -40,6 +35,20 @@ MOBILE_UA = (
 )
 
 
+def emit_progress(pct: int, stage: str, detail: str = "", cb=None):
+    payload = {"pct": max(0, min(100, int(pct))), "stage": stage, "detail": detail}
+    if cb:
+        try:
+            cb(payload)
+        except Exception:
+            pass
+    try:
+        sys.stderr.write("__XY_PROGRESS__:" + json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
 def find_ffmpeg() -> str:
     for c in [shutil.which("ffmpeg"), "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
@@ -58,7 +67,6 @@ def clean_piece_title(raw: str, fallback: str = "导入旋律") -> str:
     if not raw:
         return fallback
     t = raw.replace("\r", " ").replace("\n", " ")
-    # Extract《...》book-title if present (very common in Chinese violin videos!)
     m = re.search(r"《([^《》]{1,36})》", t)
     if m:
         return m.group(1).strip()
@@ -85,8 +93,7 @@ def _find_json_key(obj, key):
     return None
 
 
-def download_from_url(url_or_text: str, work_dir: Path, need_video: bool) -> tuple[Path, str, bool]:
-    """Download public video/audio from Bilibili/Douyin/XHS share link without bypassing any CAPTCHA."""
+def download_from_url(url_or_text: str, work_dir: Path, need_video: bool, progress_cb=None) -> tuple[Path, str, bool]:
     url = extract_url_from_text(url_or_text)
     if not url:
         raise RuntimeError("未能从输入内容中识别出有效链接（请粘贴包含 https:// 的分享文案或链接）。")
@@ -94,8 +101,8 @@ def download_from_url(url_or_text: str, work_dir: Path, need_video: bool) -> tup
     uv_bin = omr_bridge.find_uv()
     low = url.lower()
 
-    # 1. Douyin public mobile share page (no login / no CAPTCHA bypass; fails gracefully if blocked)
     if "douyin.com" in low or "iesdouyin.com" in low:
+        emit_progress(10, "正在解析抖音公开分享页…", url, progress_cb)
         try:
             req = urllib.request.Request(url, headers={"User-Agent": MOBILE_UA})
             html = urllib.request.urlopen(req, timeout=16).read().decode("utf-8", "ignore")
@@ -114,6 +121,8 @@ def download_from_url(url_or_text: str, work_dir: Path, need_video: bool) -> tup
             urls = ((item.get("video") or {}).get("play_addr") or {}).get("url_list") or []
             if not urls:
                 raise RuntimeError("未获取到公开播放地址")
+            title = clean_piece_title(desc, clean_piece_title(url_or_text, "抖音小提琴曲"))
+            emit_progress(22, f"已定位《{title}》，正在下载视频流…", f"{round(dur_ms/1000)} 秒", progress_cb)
             play_url = urls[0].replace("playwm", "play")
             vreq = urllib.request.Request(play_url, headers={"User-Agent": MOBILE_UA})
             out_mp4 = work_dir / "source_douyin.mp4"
@@ -122,14 +131,13 @@ def download_from_url(url_or_text: str, work_dir: Path, need_video: bool) -> tup
             if len(raw_bytes) < 4096:
                 raise RuntimeError("视频流为空")
             out_mp4.write_bytes(raw_bytes)
-            title = clean_piece_title(desc, clean_piece_title(url_or_text, "抖音小提琴曲"))
             return out_mp4, title, True
         except Exception as e:
             raise RuntimeError(
-                f"抖音链接暂无法直接解析（{e}）。抖音偶尔会触发人机验证，建议先在手机/浏览器保存该视频到本地，再选择「本地视频/音频」导入即可 100% 成功。"
+                f"抖音链接暂无法直接解析（{e}）。抖音偶尔会触发验证，建议先保存视频到本地再选择「本地视频/音频」导入即可 100% 成功。"
             )
 
-    # 2. Bilibili / YouTube / XHS / general public links via yt-dlp
+    emit_progress(12, "正在通过 yt-dlp 获取 B 站/公开视频流…", url, progress_cb)
     yt_bin = shutil.which("yt-dlp")
     if yt_bin:
         base_cmd = [yt_bin]
@@ -249,7 +257,6 @@ def find_sheet_roi(img_rgb: np.ndarray):
             else:
                 ry += 1
         if len(staff_lines) >= 5:
-            # Verify regular 5-line spacing so subtitles/banners don't false-trigger
             diffs = np.diff(staff_lines)
             good_gaps = diffs[(diffs >= 3.0) & (diffs <= max(32.0, bh * 0.25))]
             if len(good_gaps) >= 4:
@@ -288,21 +295,16 @@ def has_clef_on_left(gray_strip: np.ndarray, five_lines) -> bool:
 
 
 def extract_clean_clef_prefix(norm: np.ndarray, five_lines) -> np.ndarray:
-    # Slice clef + key signature right at the clean gap before the first rest/note.
     h, w = norm.shape
     st_top, st_bot = int(five_lines[0]), int(five_lines[-1])
-    # Mask out the 5 horizontal staff lines themselves so we only see symbols (clef, accidentals, notes/rests)
     sym = norm < 155
     for ly in five_lines:
         r0 = max(0, int(round(ly)) - 2)
         r1 = min(h, int(round(ly)) + 3)
         sym[r0:r1, :] = False
     col_ink = sym[max(0, st_top - 12):min(h, st_bot + 12), :].sum(axis=0)
-    # Walk from left: first find clef ink block, then optional key-sig block, then stop at clean empty gap!
-    # Search window: 11% .. 18.5% of strip width for the cleanest whitespace gap after key signature
     x_lo = max(12, int(w * 0.115))
     x_hi = min(w - 10, int(w * 0.185))
-    # Find last column inside [x_lo, x_hi] where symbols are empty for >= 3 consecutive cols
     cut_x = int(w * 0.145)
     zero_run = 0
     best_cut = None
@@ -338,7 +340,6 @@ if not strips:
     out_meta.write_text(json.dumps({"found": False, "count": 0}), encoding="utf-8")
     sys.exit(0)
 
-# Stitch strips into clean white sheet pages (up to 10 systems per page for optimal homr accuracy)
 target_w = 1600
 pad_x, pad_y, gap_y = 90, 90, 105
 clef_prefix = None
@@ -396,14 +397,16 @@ out_meta.write_text(json.dumps({"found": True, "count": len(prepared), "sheets":
 """
 
 
+# v3.0 Upgraded Violin AMT: HPSS harmonic isolation + 185Hz HPF + Two-pass Key-Aware Viterbi
+# + Dynamic Beat-Time Warping + 8-Phase Strong-Beat Downbeat Alignment!
 AUDIO_AMT_SCRIPT = r"""
 import json
-import math
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
 import numpy as np
 import librosa
+import soundfile as sf
+from scipy.signal import butter, sosfiltfilt
 from basic_pitch.inference import predict
 from basic_pitch import ICASSP_2022_MODEL_PATH
 
@@ -413,7 +416,6 @@ meter_str = sys.argv[3] or "4/4"
 user_bpm = float(sys.argv[4]) if sys.argv[4] and float(sys.argv[4]) > 0 else None
 out_json = Path(sys.argv[5])
 
-NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 MAJ_PROF = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
 MIN_PROF = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
 FIFTHS_MAJ = {0: 0, 7: 1, 2: 2, 9: 3, 4: 4, 11: 5, 6: 6, 5: -1, 10: -2, 3: -3, 8: -4, 1: -5}
@@ -424,29 +426,32 @@ KEY_LABELS = {
     1: "G 大调 / e 小调", 2: "D 大调 / b 小调", 3: "A 大调 / f♯ 小调",
     4: "E 大调 / c♯ 小调", 5: "B 大调 / g♯ 小调", 6: "F♯ 大调 / d♯ 小调",
 }
+MAJ_PCS = [0, 2, 4, 5, 7, 9, 11]
+MIN_PCS = [0, 2, 3, 5, 7, 8, 10, 11]  # include leading tone for minor
 
 
-def estimate_key_fifths(notes):
+def estimate_key(notes):
     hist = np.zeros(12)
     for st, en, m in notes:
         hist[m % 12] += max(0.05, en - st)
     if hist.sum() < 1e-6:
-        return 0, KEY_LABELS[0]
-    best_r, best_f = -1e9, 0
+        return 0, KEY_LABELS[0], set(MAJ_PCS)
+    best_r, best_f, best_scale = -1e9, 0, set(MAJ_PCS)
     for root in range(12):
         r_maj = float(np.corrcoef(hist, np.roll(MAJ_PROF, root))[0, 1])
         r_min = float(np.corrcoef(hist, np.roll(MIN_PROF, root))[0, 1])
         if r_maj > best_r:
             best_r, best_f = r_maj, FIFTHS_MAJ[root]
+            best_scale = {(root + d) % 12 for d in MAJ_PCS}
         if r_min > best_r:
             best_r, best_f = r_min, FIFTHS_MIN[root]
-    return best_f, KEY_LABELS.get(best_f, f"{best_f}")
+            best_scale = {(root + d) % 12 for d in MIN_PCS}
+    return best_f, KEY_LABELS.get(best_f, f"{best_f}"), best_scale
 
 
 def spell_midi(midi_key: int, fifths: int):
     pc = midi_key % 12
     oct_n = midi_key // 12 - 1
-    # Prefer sharp spellings for sharp keys, flat spellings for flat keys
     if fifths >= 0:
         table = [
             ("C", 0), ("C", 1), ("D", 0), ("D", 1), ("E", 0), ("F", 0),
@@ -461,135 +466,214 @@ def spell_midi(midi_key: int, fifths: int):
     return step, alter, oct_n
 
 
-# 1. Load audio & estimate natural violin tempo
-y, sr = librosa.load(str(wav_path), sr=22050, mono=True)
-dur_sec = len(y) / sr
-tempo_raw, _ = librosa.beat.beat_track(y=y, sr=sr)
+# 1. Load audio, extract beats from full audio (drums help beat tracking!), then clean harmonic track for pitch!
+y_raw, sr = librosa.load(str(wav_path), sr=22050, mono=True)
+dur_sec = len(y_raw) / sr
+tempo_raw, beat_frames = librosa.beat.beat_track(y=y_raw, sr=sr, units="frames")
+beat_times = librosa.frames_to_time(beat_frames, sr=sr)
 est_bpm = float(np.atleast_1d(tempo_raw)[0]) if len(np.atleast_1d(tempo_raw)) else 84.0
-while est_bpm > 136:
+# Fold double/half tempo into natural singing violin range [54, 134]
+fold_factor = 1.0
+while est_bpm > 134:
     est_bpm /= 2.0
+    fold_factor *= 0.5
 while est_bpm > 0 and est_bpm < 54:
     est_bpm *= 2.0
+    fold_factor *= 2.0
 bpm = int(round(user_bpm if user_bpm else (est_bpm or 84.0)))
 bpm = max(40, min(200, bpm))
 
-# 2. Run basic-pitch neural frame posteriorgram & decode monophonic violin lead via Viterbi
-model_out, _, _ = predict(str(wav_path), ICASSP_2022_MODEL_PATH)
+# Clean violin track: HPSS removes drums/percussion transients; 4th-order 185Hz HPF removes bass/cello/left-hand piano!
+y_harm = librosa.effects.harmonic(y_raw, margin=2.0)
+sos = butter(4, 185.0 / (0.5 * sr), btype="highpass", output="sos")
+y_clean = sosfiltfilt(sos, y_harm).astype(np.float32)
+peak = float(np.max(np.abs(y_clean)))
+if peak > 1e-5:
+    y_clean = y_clean / peak * 0.92
+clean_wav = wav_path.with_name("amt_harmonic_clean.wav")
+sf.write(str(clean_wav), y_clean, sr)
+
+# 2. Neural frame posteriorgram via basic-pitch ONNX
+model_out, _, _ = predict(str(clean_wav), ICASSP_2022_MODEL_PATH)
 note_p = model_out["note"]
 onset_p = model_out["onset"]
 T = note_p.shape[0]
 hop_sec = dur_sec / max(1, T)
 
 LO, HI = 55, 96  # G3 .. C7
-P = note_p[:, LO - 21 : HI - 21 + 1].copy()
+P_base = note_p[:, LO - 21 : HI - 21 + 1].copy()
 O = onset_p[:, LO - 21 : HI - 21 + 1].copy()
-K = P.shape[1]
+K = P_base.shape[1]
 
 # Suppress upper-octave harmonic ghosts & softly favor violin singing register (D4..E6)
 for k in range(12, K):
-    P[:, k] = np.where(P[:, k - 12] > P[:, k] * 1.15, P[:, k] * 0.42, P[:, k])
+    P_base[:, k] = np.where(P_base[:, k - 12] > P_base[:, k] * 1.12, P_base[:, k] * 0.40, P_base[:, k])
 midis = np.arange(LO, HI + 1)
-reg_weight = np.where((midis >= 62) & (midis <= 88), 1.16, np.where(midis < 60, 0.72, 0.92))
-P *= reg_weight[None, :]
+reg_weight = np.where((midis >= 62) & (midis <= 88), 1.18, np.where(midis < 60, 0.70, 0.92))
+P_base *= reg_weight[None, :]
 
-SIL = K
-scores = np.full((T, K + 1), -1e9, dtype=np.float32)
-back = np.zeros((T, K + 1), dtype=np.int16)
-sil_thr = 0.34
-scores[0, :K] = np.log(np.clip(P[0], 1e-4, 1.0))
-scores[0, SIL] = np.log(sil_thr)
 
-idx = np.arange(K)
-dist = np.abs(idx[:, None] - idx[None, :])
-trans = np.where(dist == 0, 0.0, -0.62 - 0.09 * np.minimum(dist, 14))
-trans_to_sil = -0.78
-trans_from_sil = -0.35
+def viterbi_decode(P: np.ndarray, scale_bonus: np.ndarray | None = None):
+    SIL = K
+    scores = np.full((T, K + 1), -1e9, dtype=np.float32)
+    back = np.zeros((T, K + 1), dtype=np.int16)
+    sil_thr = 0.34
+    bonus = scale_bonus if scale_bonus is not None else np.zeros(K, dtype=np.float32)
+    scores[0, :K] = np.log(np.clip(P[0], 1e-4, 1.0)) + bonus
+    scores[0, SIL] = np.log(sil_thr)
 
-for t in range(1, T):
-    prev = scores[t - 1]
-    emit = np.log(np.clip(P[t], 1e-4, 1.0)) + 0.35 * O[t]
-    cand_pitch = prev[:K, None] + trans
-    best_p_idx = np.argmax(cand_pitch, axis=0)
-    best_p_val = cand_pitch[best_p_idx, np.arange(K)]
-    from_sil_val = prev[SIL] + trans_from_sil
-    use_sil = from_sil_val > best_p_val
-    scores[t, :K] = emit + np.where(use_sil, from_sil_val, best_p_val)
-    back[t, :K] = np.where(use_sil, SIL, best_p_idx)
+    idx = np.arange(K)
+    dist = np.abs(idx[:, None] - idx[None, :])
+    trans = np.where(dist == 0, 0.0, -0.68 - 0.10 * np.minimum(dist, 14))
+    trans_to_sil = -0.80
+    trans_from_sil = -0.35
 
-    stay_sil = prev[SIL]
-    drop_p_idx = int(np.argmax(prev[:K]))
-    drop_p_val = prev[drop_p_idx] + trans_to_sil
-    sil_emit = np.log(sil_thr) if P[t].max() < 0.48 else np.log(0.08)
-    if drop_p_val > stay_sil:
-        scores[t, SIL] = sil_emit + drop_p_val
-        back[t, SIL] = drop_p_idx
-    else:
-        scores[t, SIL] = sil_emit + stay_sil
-        back[t, SIL] = SIL
+    for t in range(1, T):
+        prev = scores[t - 1]
+        emit = np.log(np.clip(P[t], 1e-4, 1.0)) + 0.35 * O[t] + bonus
+        cand_pitch = prev[:K, None] + trans
+        best_p_idx = np.argmax(cand_pitch, axis=0)
+        best_p_val = cand_pitch[best_p_idx, np.arange(K)]
+        from_sil_val = prev[SIL] + trans_from_sil
+        use_sil = from_sil_val > best_p_val
+        scores[t, :K] = emit + np.where(use_sil, from_sil_val, best_p_val)
+        back[t, :K] = np.where(use_sil, SIL, best_p_idx)
 
-path = np.zeros(T, dtype=np.int16)
-path[T - 1] = int(np.argmax(scores[T - 1]))
-for t in range(T - 2, -1, -1):
-    path[t] = back[t + 1, path[t + 1]]
+        stay_sil = prev[SIL]
+        drop_p_idx = int(np.argmax(prev[:K]))
+        drop_p_val = prev[drop_p_idx] + trans_to_sil
+        sil_emit = np.log(sil_thr) if P[t].max() < 0.48 else np.log(0.08)
+        if drop_p_val > stay_sil:
+            scores[t, SIL] = sil_emit + drop_p_val
+            back[t, SIL] = drop_p_idx
+        else:
+            scores[t, SIL] = sil_emit + stay_sil
+            back[t, SIL] = SIL
 
-# Segment into notes, requiring genuine re-articulation (high onset + local dip) to split same-pitch vibrato!
-raw_notes = []
-cur_k, cur_st = -1, 0
-for t in range(T):
-    st_k = int(path[t])
-    if st_k == SIL:
-        if cur_k >= 0:
-            raw_notes.append((cur_st * hop_sec, t * hop_sec, cur_k + LO))
-            cur_k = -1
-    else:
-        # Strict re-onset threshold eliminates 90% of vibrato fragmentation on sustained violin notes
-        prev_dip = t >= 3 and float(P[max(0, t - 4) : t, st_k].min()) < float(P[t, st_k]) * 0.84
-        re_onset = (
-            cur_k == st_k
-            and (t - cur_st) * hop_sec >= 0.18
-            and O[t, st_k] > 0.62
-            and prev_dip
-            and (t == 0 or O[t, st_k] >= O[t - 1, st_k])
-            and (t + 1 >= T or O[t, st_k] >= O[t + 1, st_k])
-        )
-        if cur_k != st_k or re_onset:
+    path = np.zeros(T, dtype=np.int16)
+    path[T - 1] = int(np.argmax(scores[T - 1]))
+    for t in range(T - 2, -1, -1):
+        path[t] = back[t + 1, path[t + 1]]
+
+    raw_notes = []
+    cur_k, cur_st = -1, 0
+    for t in range(T):
+        st_k = int(path[t])
+        if st_k == SIL:
             if cur_k >= 0:
                 raw_notes.append((cur_st * hop_sec, t * hop_sec, cur_k + LO))
-            cur_k, cur_st = st_k, t
-if cur_k >= 0:
-    raw_notes.append((cur_st * hop_sec, T * hop_sec, cur_k + LO))
+                cur_k = -1
+        else:
+            prev_dip = t >= 3 and float(P[max(0, t - 4) : t, st_k].min()) < float(P[t, st_k]) * 0.82
+            re_onset = (
+                cur_k == st_k
+                and (t - cur_st) * hop_sec >= 0.20
+                and O[t, st_k] > 0.64
+                and prev_dip
+                and (t == 0 or O[t, st_k] >= O[t - 1, st_k])
+                and (t + 1 >= T or O[t, st_k] >= O[t + 1, st_k])
+            )
+            if cur_k != st_k or re_onset:
+                if cur_k >= 0:
+                    raw_notes.append((cur_st * hop_sec, t * hop_sec, cur_k + LO))
+                cur_k, cur_st = st_k, t
+    if cur_k >= 0:
+        raw_notes.append((cur_st * hop_sec, T * hop_sec, cur_k + LO))
 
-# Drop micro glitches (< 80ms) and merge tiny gaps (< 70ms) between same-pitch notes without strong onset
-clean_notes = [n for n in raw_notes if (n[1] - n[0]) >= 0.08]
-merged = []
-for st, en, m in clean_notes:
-    if merged and merged[-1][2] == m and (st - merged[-1][1]) < 0.075:
-        merged[-1] = (merged[-1][0], en, m)
-    else:
-        merged.append((st, en, m))
+    clean = [n for n in raw_notes if (n[1] - n[0]) >= 0.085]
+    merged = []
+    for st, en, m in clean:
+        if merged and merged[-1][2] == m and (st - merged[-1][1]) < 0.085:
+            merged[-1] = (merged[-1][0], en, m)
+        else:
+            merged.append((st, en, m))
+    return merged
 
+
+# Pass 1: initial decode -> detect global key signature
+pass1 = viterbi_decode(P_base)
+if not pass1:
+    raise RuntimeError("未能从音频中检测到清晰的旋律音高，请确认音频包含明显的旋律声部。")
+fifths, key_label, in_key_pcs = estimate_key(pass1)
+
+# Pass 2: key-aware refinement (gently penalizes stray out-of-key accompaniment bleed while keeping true accidentals)
+key_bonus = np.array([0.24 if ((LO + k) % 12) in in_key_pcs else -0.14 for k in range(K)], dtype=np.float32)
+merged = viterbi_decode(P_base, scale_bonus=key_bonus)
 if not merged:
-    raise RuntimeError("未能从音频中检测到清晰的旋律音高，请确认音频有明显乐器旋律。")
+    merged = pass1
 
-fifths, key_label = estimate_key_fifths(merged)
-
-# 3. Quantize cleanly onto 1/4-beat (16th) or 1/2-beat (8th) rhythmic grid & emit clean legal MusicXML!
-# Units: divisions = 4 per quarter note -> 16th=1, 8th=2, dotted-8th=3, quarter=4, dotted-quarter=6, half=8, dotted-half=12, whole=16
+# 3. Dynamic Beat-Time Warping + 8-Phase Downbeat Alignment (drastically cuts ugly cross-bar ties!)
 spb = 60.0 / bpm
-# Choose 8th-note grid (2 units) when median note >= 0.35 beat for super-clean readable notation, else 16th-note grid (1 unit)
-durs_beats = [(en - st) / spb for st, en, _ in merged]
-grid_step = 2 if (np.percentile(durs_beats, 15) >= 0.36) else 1
+use_dynamic_beats = (user_bpm is None) and len(beat_times) >= 6
+if use_dynamic_beats:
+    # Adjust tracked beat times for octave tempo folding
+    bt = beat_times.copy()
+    if fold_factor == 0.5 and len(bt) >= 8:
+        bt = bt[::2]
+    elif fold_factor == 2.0 and len(bt) >= 4:
+        mids = 0.5 * (bt[:-1] + bt[1:])
+        bt = np.sort(np.concatenate([bt, mids]))
+    beat_idx = np.arange(len(bt), dtype=np.float64)
+    avg_step = float(np.median(np.diff(bt))) if len(bt) > 1 else spb
 
-# Offset start to first musical note so we don't print 5 empty intro bars
-t_origin = max(0.0, merged[0][0] - 0.02)
-quant = []  # (start_u, end_u, midi)
-for st, en, m in merged:
-    su = int(round(((st - t_origin) / spb) * 4 / grid_step)) * grid_step
-    eu = int(round(((en - t_origin) / spb) * 4 / grid_step)) * grid_step
+    def sec_to_beat(t: float) -> float:
+        if t <= bt[0]:
+            return (t - bt[0]) / max(0.2, avg_step)
+        if t >= bt[-1]:
+            return beat_idx[-1] + (t - bt[-1]) / max(0.2, avg_step)
+        return float(np.interp(t, bt, beat_idx))
+else:
+    def sec_to_beat(t: float) -> float:
+        return t / spb
+
+# Convert notes to beat positions
+beat_notes = [(sec_to_beat(st), sec_to_beat(en), m) for st, en, m in merged]
+b0 = beat_notes[0][0]
+beat_notes = [(st - b0, max(en - b0, st - b0 + 0.25), m) for st, en, m in beat_notes]
+
+# Prefer crisp 8th-note grid (2 units) unless lots of genuine fast 16th runs exist
+durs_beats = [en - st for st, en, _ in beat_notes]
+grid_step = 2 if (np.percentile(durs_beats, 18) >= 0.34) else 1
+
+try:
+    m_num, m_den = [int(x) for x in meter_str.split("/")]
+except Exception:
+    m_num, m_den = 4, 4
+bar_units = int(round(m_num * 16 / m_den))
+
+# Search best phase shift (in 16th-note units, steps of 2 = 8th-note) to maximize notes starting on strong beats & minimize barline splits!
+best_phase = 0
+best_phase_score = -1e9
+for ph in range(0, bar_units, 2):
+    sc = 0.0
+    for sb, eb, _ in beat_notes:
+        su = int(round(sb * 4 / grid_step)) * grid_step + ph
+        eu = int(round(eb * 4 / grid_step)) * grid_step + ph
+        if eu <= su:
+            eu = su + grid_step
+        dur_u = eu - su
+        pos = su % bar_units
+        # Reward landing on beat 1 (pos == 0) and beat 3 (pos == bar_units//2) especially for longer notes
+        if pos == 0:
+            sc += 2.2 + 0.35 * min(dur_u, 12)
+        elif pos == bar_units // 2:
+            sc += 1.2 + 0.20 * min(dur_u, 8)
+        elif pos % 4 == 0:
+            sc += 0.65
+        # Strongly penalize crossing a barline!
+        if (su // bar_units) != ((eu - 1) // bar_units):
+            sc -= 2.4
+    if sc > best_phase_score:
+        best_phase_score = sc
+        best_phase = ph
+
+quant = []
+for sb, eb, m in beat_notes:
+    su = int(round(sb * 4 / grid_step)) * grid_step + best_phase
+    eu = int(round(eb * 4 / grid_step)) * grid_step + best_phase
     if eu <= su:
         eu = su + grid_step
     if quant and su < quant[-1][1]:
-        # Trim previous note cleanly so voices never overlap
         if su > quant[-1][0]:
             quant[-1] = (quant[-1][0], su, quant[-1][2])
         else:
@@ -597,42 +681,27 @@ for st, en, m in merged:
             eu = max(eu, su + grid_step)
     quant.append((su, eu, m))
 
-# Meter parsing (support 4/4, 3/4, 2/4, 6/8)
-try:
-    m_num, m_den = [int(x) for x in meter_str.split("/")]
-except Exception:
-    m_num, m_den = 4, 4
-bar_units = int(round(m_num * 16 / m_den))  # in 16th-note units (4/4 -> 16, 3/4 -> 12, 6/8 -> 12)
-
-# Build continuous timeline of events (midi or None for rest) in 16th-note units
-timeline = []  # (units, midi_or_None)
+timeline = []
 cur_u = 0
 for su, eu, m in quant:
     if su > cur_u:
-        # Absorb tiny single-16th breathing gaps into prior note for clean phrasing
-        if timeline and timeline[-1][1] is not None and (su - cur_u) <= 1:
-            timeline[-1] = (timeline[-1][0] + (su - cur_u), timeline[-1][1])
+        gap = su - cur_u
+        if timeline and timeline[-1][1] is not None and gap <= grid_step:
+            timeline[-1] = (timeline[-1][0] + gap, timeline[-1][1])
         else:
-            timeline.append((su - cur_u, None))
+            timeline.append((gap, None))
         cur_u = su
     timeline.append((eu - su, m))
     cur_u = eu
 
-# Pad final measure neatly with rest
 rem_end = (-cur_u) % bar_units
 if rem_end > 0:
     timeline.append((rem_end, None))
 
-# Standard printable note lengths in 16th-note units (largest first)
 LEGAL_U = [
-    (16, "whole", False),
-    (12, "half", True),
-    (8, "half", False),
-    (6, "quarter", True),
-    (4, "quarter", False),
-    (3, "eighth", True),
-    (2, "eighth", False),
-    (1, "16th", False),
+    (16, "whole", False), (12, "half", True), (8, "half", False),
+    (6, "quarter", True), (4, "quarter", False), (3, "eighth", True),
+    (2, "eighth", False), (1, "16th", False),
 ]
 
 
@@ -646,10 +715,10 @@ def split_legal(units: int):
     return out
 
 
-# Slice timeline cleanly across barlines with proper ties!
 measures = []
 bar_events = []
 bar_left = bar_units
+cross_bar_ties = 0
 for total_u, midi_val in timeline:
     rem = total_u
     first_chunk = True
@@ -659,6 +728,8 @@ for total_u, midi_val in timeline:
         for pi, (u, typ, dot) in enumerate(pieces):
             tie_stop = (not first_chunk) or (pi > 0)
             tie_start = (rem - take > 0) or (pi < len(pieces) - 1)
+            if not first_chunk and pi == 0 and midi_val is not None:
+                cross_bar_ties += 1
             bar_events.append((u, typ, dot, midi_val, tie_stop and midi_val is not None, tie_start and midi_val is not None))
         rem -= take
         bar_left -= take
@@ -670,9 +741,10 @@ for total_u, midi_val in timeline:
 if bar_events:
     measures.append(bar_events)
 
-# Emit clean MusicXML (4 bars per system for comfortable reading & editing)
+
 def esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
 
 xml_parts = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -720,6 +792,7 @@ res = {
     "keyLabel": key_label,
     "measureCount": len(measures),
     "noteCount": len(quant),
+    "crossBarTies": cross_bar_ties,
     "musicxml": "\n".join(xml_parts),
 }
 out_json.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
@@ -727,7 +800,6 @@ out_json.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
 
 
 def encode_compact_reference_audio(media_path: Path, work_dir: Path, ffmpeg: str) -> str:
-    """Create a tiny M4A reference clip (max 4 min, 64kbps mono) for side-by-side play-along in Editor."""
     out_m4a = work_dir / "ref_audio.m4a"
     subprocess.run(
         [
@@ -741,10 +813,10 @@ def encode_compact_reference_audio(media_path: Path, work_dir: Path, ffmpeg: str
     return ""
 
 
-def run_video_sheet_pipeline(media_path: Path, work_dir: Path, title: str, ffmpeg: str, uv_bin: str | None) -> dict | None:
+def run_video_sheet_pipeline(media_path: Path, work_dir: Path, title: str, ffmpeg: str, uv_bin: str | None, progress_cb=None) -> dict | None:
+    emit_progress(36, f"正在扫描《{title}》视频画面是否贴有五线谱…", "每秒抽帧检测白底乐谱区域", progress_cb)
     frames_dir = work_dir / "vframes"
     frames_dir.mkdir(exist_ok=True)
-    # Cap video scan to first 4 minutes at 1 fps (fast ~2s and catches every sheet page flip!)
     subprocess.run(
         [ffmpeg, "-y", "-loglevel", "error", "-i", str(media_path), "-t", "240", "-vf", "fps=1", str(frames_dir / "f_%03d.png")],
         check=True,
@@ -774,6 +846,8 @@ def run_video_sheet_pipeline(media_path: Path, work_dir: Path, title: str, ffmpe
     if not meta or not meta.get("found") or not meta.get("sheets"):
         return None
 
+    cnt = meta.get("count", 0)
+    emit_progress(58, f"检测到 {cnt} 行视频贴谱！正在用高精度 AI 识别音符…", "已自动去重并补齐高音谱号与调号", progress_cb)
     sheet_paths = [Path(p) for p in meta["sheets"]]
     bundle = omr_bridge.run_homr_bundle(sheet_paths, title=title, force_title=True)
     return {
@@ -781,27 +855,31 @@ def run_video_sheet_pipeline(media_path: Path, work_dir: Path, title: str, ffmpe
         "engine": "video_sheet+homr",
         "modeUsed": "video_sheet",
         "title": title,
-        "stripCount": meta.get("count", 0),
+        "stripCount": cnt,
         "musicxml": bundle["musicxml"],
         "pages": bundle.get("pages", []),
-        "summary": f"从视频画面自动提取 {meta.get('count', 0)} 行不重复乐谱并完成高精度 AI 识谱（编辑模式支持逐行对照原视频谱面）",
+        "summary": f"从视频画面自动提取 {cnt} 行不重复乐谱并完成高精度 AI 识谱（编辑模式支持逐行对照原视频谱面）",
     }
 
 
-def run_audio_amt_pipeline(media_path: Path, work_dir: Path, title: str, meter: str, bpm: float | None, ffmpeg: str, uv_bin: str | None) -> dict:
+def run_audio_amt_pipeline(media_path: Path, work_dir: Path, title: str, meter: str, bpm: float | None, ffmpeg: str, uv_bin: str | None, progress_cb=None) -> dict:
     if not uv_bin:
         raise RuntimeError("音频听音扒谱需要 uv 环境（请运行 brew install uv）。")
+    emit_progress(50, f"正在提取《{title}》纯净音频并剥离鼓点与低音伴奏…", "HPSS 谐波分离 + 185Hz 高通滤波", progress_cb)
     wav_path = work_dir / "amt_mono.wav"
     subprocess.run(
         [ffmpeg, "-y", "-loglevel", "error", "-i", str(media_path), "-t", "240", "-vn", "-ac", "1", "-ar", "22050", str(wav_path)],
         check=True,
     )
+    emit_progress(66, "正在运行小提琴单声部神经网络听音与动态节拍对齐…", "自动判调号 · 抑制揉弦碎片 · 强拍对齐", progress_cb)
     out_json = work_dir / "amt_out.json"
     cmd = [
         uv_bin, "run", "--python", "3.11",
         "--with", "setuptools<81",
         "--with", "basic-pitch[onnx]",
         "--with", "librosa",
+        "--with", "scipy",
+        "--with", "soundfile",
         "--with", "numpy",
         "python", "-",
         str(wav_path), title, meter or "4/4", str(bpm or 0), str(out_json),
@@ -819,7 +897,7 @@ def run_audio_amt_pipeline(media_path: Path, work_dir: Path, title: str, meter: 
     data["pages"] = []
     data["summary"] = (
         f"听音扒谱草稿完成：{data['keyLabel']} · {data['bpm']} BPM · "
-        f"{data['measureCount']} 小节 {data['noteCount']} 音（建议开启原曲参考音，边听边在编辑页微调）"
+        f"{data['measureCount']} 小节 {data['noteCount']} 音（已附带原曲慢放，可在编辑页边听边微调）"
     )
     return data
 
@@ -833,7 +911,9 @@ def transcribe_media(
     meter: str = "4/4",
     bpm: float | None = None,
     include_audio: bool = True,
+    progress_cb=None,
 ) -> dict:
+    emit_progress(5, "正在准备本地 AI 扒谱环境…", "", progress_cb)
     ffmpeg = find_ffmpeg()
     uv_bin = omr_bridge.find_uv()
     mode = mode if mode in ("auto", "video_sheet", "audio_only") else "auto"
@@ -841,7 +921,7 @@ def transcribe_media(
     with tempfile.TemporaryDirectory(prefix="xianyin_media_") as tmp:
         work_dir = Path(tmp)
         if url:
-            media_path, detected_title, has_video = download_from_url(url, work_dir, need_video=(mode != "audio_only"))
+            media_path, detected_title, has_video = download_from_url(url, work_dir, need_video=(mode != "audio_only"), progress_cb=progress_cb)
             piece_title = clean_piece_title(title or "", detected_title)
         elif input_path:
             media_path = input_path.resolve()
@@ -849,13 +929,14 @@ def transcribe_media(
                 raise RuntimeError("找不到指定的本地视音频文件。")
             piece_title = clean_piece_title(title or "", clean_piece_title(media_path.stem, "音频扒谱"))
             has_video = media_path.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi")
+            emit_progress(25, f"已载入本地媒体《{piece_title}》…", media_path.name, progress_cb)
         else:
             raise RuntimeError("请提供链接或本地视音频文件。")
 
         result = None
         if mode in ("auto", "video_sheet") and has_video:
             try:
-                result = run_video_sheet_pipeline(media_path, work_dir, piece_title, ffmpeg, uv_bin)
+                result = run_video_sheet_pipeline(media_path, work_dir, piece_title, ffmpeg, uv_bin, progress_cb=progress_cb)
             except Exception as e:
                 if mode == "video_sheet":
                     raise RuntimeError(f"视频贴谱识别失败：{e}")
@@ -864,9 +945,12 @@ def transcribe_media(
         if result is None:
             if mode == "video_sheet":
                 raise RuntimeError("未在视频画面中检测到清晰的白底五线谱贴图，请切换为「仅解析音频」或「智能双模」重试。")
-            result = run_audio_amt_pipeline(media_path, work_dir, piece_title, meter, bpm, ffmpeg, uv_bin)
+            if mode == "auto" and has_video:
+                emit_progress(46, "画面未检测到五线谱，自动切换为小提琴听音扒谱…", "", progress_cb)
+            result = run_audio_amt_pipeline(media_path, work_dir, piece_title, meter, bpm, ffmpeg, uv_bin, progress_cb=progress_cb)
 
         if include_audio:
+            emit_progress(92, "正在生成原曲变速参考音频…", "支持 0.6×–1.0× 不变调慢放", progress_cb)
             try:
                 result["audioRef"] = encode_compact_reference_audio(media_path, work_dir, ffmpeg)
             except Exception:
@@ -874,11 +958,12 @@ def transcribe_media(
         else:
             result["audioRef"] = ""
 
+        emit_progress(100, f"《{piece_title}》解析完成！", result.get("summary", ""), progress_cb)
         return result
 
 
 def main():
-    parser = argparse.ArgumentParser(description="弦音 2.2 音视双模链接/视音频扒谱引擎")
+    parser = argparse.ArgumentParser(description="弦音 3.0 音视双模链接/视音频扒谱引擎")
     parser.add_argument("--url", help="抖音 / B站 / 小红书分享文案或链接")
     parser.add_argument("--input", help="本地视频或音频文件路径")
     parser.add_argument("--title", help="自定义曲名")

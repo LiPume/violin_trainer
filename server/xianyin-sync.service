@@ -1,0 +1,18 @@
+[Unit]
+Description=Xianyin (Violin Trainer) Cloud Sync Service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/xianyin-sync
+ExecStart=/usr/bin/python3 /opt/xianyin-sync/sync_server.py --db /var/lib/xianyin/xianyin.db --host 127.0.0.1 --port 8770 --prefix /violin-api
+Restart=always
+RestartSec=3
+MemoryMax=128M
+CPUQuota=30%
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/xianyin
+
+[Install]
+WantedBy=multi-user.target

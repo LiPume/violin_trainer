@@ -162,22 +162,33 @@
         task.environment = env;
         NSPipe *errPipe = [NSPipe pipe];
         task.standardError = errPipe;
-        task.standardOutput = [NSPipe pipe];
+        task.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+
+        // Drain stderr asynchronously so >64KB output can NEVER deadlock NSTask!
+        NSMutableData *errBuf = [NSMutableData data];
+        errPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *fh) {
+            NSData *chunk = [fh availableData];
+            if (!chunk.length) { fh.readabilityHandler = nil; return; }
+            @synchronized (errBuf) { [errBuf appendData:chunk]; }
+        };
 
         BOOL ok = NO;
         NSString *resultPayload = @"识别失败";
         NSError *launchErr = nil;
         if ([task launchAndReturnError:&launchErr]) {
             [task waitUntilExit];
+            errPipe.fileHandleForReading.readabilityHandler = nil;
+            NSData *tail = [errPipe.fileHandleForReading readDataToEndOfFile];
+            if (tail.length) { @synchronized (errBuf) { [errBuf appendData:tail]; } }
             if (task.terminationStatus == 0 && [NSFileManager.defaultManager fileExistsAtPath:bundleOut]) {
                 resultPayload = [NSString stringWithContentsOfFile:bundleOut encoding:NSUTF8StringEncoding error:nil] ?: @"";
                 ok = resultPayload.length > 0;
             } else {
-                NSData *errData = [errPipe.fileHandleForReading readDataToEndOfFile];
-                NSString *errTxt = [[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding];
-                if (errTxt.length) resultPayload = [errTxt substringFromIndex:MAX(0, (NSInteger)errTxt.length - 300)];
+                NSString *errTxt = [[NSString alloc] initWithData:errBuf encoding:NSUTF8StringEncoding] ?: @"";
+                if (errTxt.length) resultPayload = [errTxt substringFromIndex:MAX(0, (NSInteger)errTxt.length - 360)];
             }
         } else if (launchErr) {
+            errPipe.fileHandleForReading.readabilityHandler = nil;
             resultPayload = launchErr.localizedDescription;
         }
         [NSFileManager.defaultManager removeItemAtPath:tmpDir error:nil];
@@ -235,33 +246,73 @@
         task.arguments = args;
         NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
         env[@"PATH"] = @"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+        env[@"PYTHONUNBUFFERED"] = @"1";
         task.environment = env;
         NSPipe *errPipe = [NSPipe pipe];
         task.standardError = errPipe;
-        task.standardOutput = [NSPipe pipe];
+        task.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+
+        // Stream __XY_PROGRESS__ lines live to JS and drain all stderr so NSTask NEVER deadlocks!
+        NSMutableString *errAll = [NSMutableString string];
+        NSMutableString *lineCarry = [NSMutableString string];
+        __weak typeof(self) weakSelf = self;
+        errPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *fh) {
+            NSData *chunk = [fh availableData];
+            if (!chunk.length) { fh.readabilityHandler = nil; return; }
+            NSString *txt = [[NSString alloc] initWithData:chunk encoding:NSUTF8StringEncoding];
+            if (!txt.length) return;
+            @synchronized (errAll) {
+                [errAll appendString:txt];
+                if (errAll.length > 16000) [errAll deleteCharactersInRange:NSMakeRange(0, errAll.length - 12000)];
+                [lineCarry appendString:txt];
+                NSRange nl;
+                while ((nl = [lineCarry rangeOfString:@"\n"]).location != NSNotFound) {
+                    NSString *line = [lineCarry substringToIndex:nl.location];
+                    [lineCarry deleteCharactersInRange:NSMakeRange(0, nl.location + 1)];
+                    if ([line hasPrefix:@"__XY_PROGRESS__:"]) {
+                        NSString *jsonStr = [line substringFromIndex:16];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            __strong typeof(weakSelf) strongSelf = weakSelf;
+                            if (!strongSelf) return;
+                            [strongSelf.web callAsyncJavaScript:@"window.__onNativeMediaProgress && window.__onNativeMediaProgress(id, jsonStr);"
+                                                      arguments:@{@"id": callId, @"jsonStr": jsonStr}
+                                                        inFrame:nil
+                                                 inContentWorld:WKContentWorld.pageWorld
+                                              completionHandler:nil];
+                        });
+                    }
+                }
+            }
+        };
 
         BOOL ok = NO;
         NSString *resultPayload = @"视音频扒谱失败";
         NSError *launchErr = nil;
         if ([task launchAndReturnError:&launchErr]) {
             [task waitUntilExit];
+            errPipe.fileHandleForReading.readabilityHandler = nil;
+            NSData *tail = [errPipe.fileHandleForReading readDataToEndOfFile];
+            if (tail.length) {
+                NSString *tStr = [[NSString alloc] initWithData:tail encoding:NSUTF8StringEncoding];
+                if (tStr.length) { @synchronized (errAll) { [errAll appendString:tStr]; } }
+            }
             if (task.terminationStatus == 0 && [NSFileManager.defaultManager fileExistsAtPath:bundleOut]) {
                 resultPayload = [NSString stringWithContentsOfFile:bundleOut encoding:NSUTF8StringEncoding error:nil] ?: @"";
                 ok = resultPayload.length > 0;
             } else {
-                NSData *errData = [errPipe.fileHandleForReading readDataToEndOfFile];
-                NSString *errTxt = [[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"";
-                // Extract the friendly RuntimeError last line if present
+                NSString *errTxt = @"";
+                @synchronized (errAll) { errTxt = [errAll copy]; }
                 NSArray<NSString *> *lines = [errTxt componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
                 for (NSInteger i = (NSInteger)lines.count - 1; i >= 0; i--) {
                     NSString *ln = [lines[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-                    if (ln.length) {
+                    if (ln.length && ![ln hasPrefix:@"__XY_PROGRESS__:"]) {
                         resultPayload = [ln stringByReplacingOccurrencesOfString:@"RuntimeError: " withString:@""];
                         break;
                     }
                 }
             }
         } else if (launchErr) {
+            errPipe.fileHandleForReading.readabilityHandler = nil;
             resultPayload = launchErr.localizedDescription;
         }
         [NSFileManager.defaultManager removeItemAtPath:tmpDir error:nil];

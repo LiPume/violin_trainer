@@ -28,9 +28,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import uuid
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+MEDIA_JOBS: dict[str, dict] = {}
+MEDIA_JOBS_LOCK = threading.Lock()
 
 
 def find_uv():
@@ -424,13 +429,81 @@ def create_handler():
                     "ok": True,
                     "engine": "homr",
                     "available": bool(find_uv() or find_homr_bin()),
-                    "media": bool(find_uv() and shutil.which("ffmpeg") or os.path.isfile("/opt/homebrew/bin/ffmpeg")),
+                    "media": bool(find_uv() and (shutil.which("ffmpeg") or os.path.isfile("/opt/homebrew/bin/ffmpeg"))),
                     "lan_ip": local_lan_ip(),
                 })
+            elif self.path.startswith("/api/media/status/"):
+                jid = self.path.split("/api/media/status/", 1)[1].split("?", 1)[0]
+                with MEDIA_JOBS_LOCK:
+                    job = MEDIA_JOBS.get(jid)
+                if not job:
+                    self._json(404, {"ok": False, "error": "任务不存在或已过期"})
+                else:
+                    self._json(200, job)
             else:
                 self._json(404, {"ok": False, "error": "Not found"})
 
         def do_POST(self):
+            if self.path == "/api/media/start":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length <= 0 or length > 140 * 1024 * 1024:
+                        self._json(413, {"ok": False, "error": "媒体文件过大（最大 140 MB）"})
+                        return
+                    data = json.loads(self.rfile.read(length).decode("utf-8"))
+                    jid = uuid.uuid4().hex[:12]
+                    with MEDIA_JOBS_LOCK:
+                        # Prune old completed jobs to bound memory
+                        if len(MEDIA_JOBS) > 12:
+                            for old_k in list(MEDIA_JOBS.keys())[:-8]:
+                                MEDIA_JOBS.pop(old_k, None)
+                        MEDIA_JOBS[jid] = {"ok": True, "status": "running", "pct": 4, "stage": "任务已提交，准备解析…", "detail": ""}
+
+                    def _worker(job_id: str, req_data: dict):
+                        sys.path.insert(0, str(Path(__file__).resolve().parent))
+                        import media_transcribe  # noqa: E402
+
+                        def _on_prog(p: dict):
+                            with MEDIA_JOBS_LOCK:
+                                if job_id in MEDIA_JOBS and MEDIA_JOBS[job_id]["status"] == "running":
+                                    MEDIA_JOBS[job_id].update({"pct": p.get("pct", 10), "stage": p.get("stage", ""), "detail": p.get("detail", "")})
+
+                        try:
+                            with tempfile.TemporaryDirectory(prefix="xianyin_media_job_") as tmp:
+                                in_path = None
+                                file_obj = req_data.get("file")
+                                if isinstance(file_obj, dict) and file_obj.get("data"):
+                                    fname = os.path.basename(file_obj.get("name") or "media.mp4")
+                                    ext = Path(fname).suffix.lower() or ".mp4"
+                                    b64 = file_obj["data"]
+                                    if "," in b64:
+                                        b64 = b64.split(",", 1)[1]
+                                    in_path = Path(tmp) / ("upload" + ext)
+                                    in_path.write_bytes(base64.b64decode(b64))
+                                res = media_transcribe.transcribe_media(
+                                    url=(req_data.get("url") or "").strip() or None,
+                                    input_path=in_path,
+                                    title=(req_data.get("title") or "").strip() or None,
+                                    mode=req_data.get("mode") or "auto",
+                                    meter=req_data.get("meter") or "4/4",
+                                    bpm=float(req_data["bpm"]) if req_data.get("bpm") else None,
+                                    include_audio=bool(req_data.get("includeAudio", True)),
+                                    progress_cb=_on_prog,
+                                )
+                                if not req_data.get("includePages", True):
+                                    res["pages"] = []
+                            with MEDIA_JOBS_LOCK:
+                                MEDIA_JOBS[job_id] = {"ok": True, "status": "done", "pct": 100, "stage": "解析完成！", "result": res}
+                        except Exception as ex:
+                            with MEDIA_JOBS_LOCK:
+                                MEDIA_JOBS[job_id] = {"ok": False, "status": "error", "pct": 100, "stage": "解析失败", "error": str(ex)}
+
+                    threading.Thread(target=_worker, args=(jid, data), daemon=True).start()
+                    self._json(200, {"ok": True, "jobId": jid})
+                except Exception as e:
+                    self._json(500, {"ok": False, "error": str(e)})
+                return
+
             if self.path == "/api/media/transcribe":
                 try:
                     length = int(self.headers.get("Content-Length", "0"))

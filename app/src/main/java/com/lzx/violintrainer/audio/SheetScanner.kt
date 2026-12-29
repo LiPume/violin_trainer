@@ -131,17 +131,19 @@ object SheetScanner {
 
     /**
      * Call user's LAN Mac/PC media_transcribe backend to extract sheet music from a Douyin/Bilibili/XHS link.
-     * Supports 3 modes: "auto" (video sheet first, audio fallback), "video_sheet", "audio_only".
+     * Prefers async /api/media/start + polling /api/media/status/<id> for real-time stage progress;
+     * falls back cleanly to synchronous /api/media/transcribe on older servers.
      */
     fun transcribeMediaRemote(
         serverUrl: String,
         urlText: String,
         mode: String = "auto",
-        meter: String = "4/4"
+        meter: String = "4/4",
+        onProgress: (Int, String, String) -> Unit = { _, _, _ -> }
     ): MediaTranscribeResult {
         val cleanUrl = serverUrl.trim().trimEnd('/')
         require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
-            "请先在导入菜单中配置电脑局域网 AI 服务地址（如 http://192.168.x.x:8766）"
+            "请先配置电脑局域网 AI 服务地址（在电脑端「📡 手机连接」开启）"
         }
         val payload = JSONObject().apply {
             put("url", urlText.trim())
@@ -151,6 +153,58 @@ object SheetScanner {
             put("includePages", false)
         }.toString().toByteArray(Charsets.UTF_8)
 
+        onProgress(5, "正在连接电脑 AI 服务…", cleanUrl)
+        val startConn = (URL("$cleanUrl/api/media/start").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5000
+            readTimeout = 15000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        startConn.outputStream.use { it.write(payload) }
+
+        if (startConn.responseCode in 200..299) {
+            val startBody = startConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val startObj = JSONObject(startBody)
+            val jobId = startObj.optString("jobId", "")
+            if (startObj.optBoolean("ok", false) && jobId.isNotEmpty()) {
+                repeat(450) {
+                    Thread.sleep(700)
+                    val stConn = (URL("$cleanUrl/api/media/status/$jobId").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 5000
+                        readTimeout = 10000
+                    }
+                    val stStream = if (stConn.responseCode in 200..299) stConn.inputStream else stConn.errorStream
+                    val stBody = stStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
+                    val stObj = JSONObject(stBody)
+                    onProgress(
+                        stObj.optInt("pct", 10),
+                        stObj.optString("stage", "正在解析中…"),
+                        stObj.optString("detail", "")
+                    )
+                    when (stObj.optString("status", "")) {
+                        "done" -> {
+                            val res = stObj.optJSONObject("result") ?: error("未返回解析结果")
+                            if (!res.optBoolean("ok", false)) error(res.optString("error", "解析失败"))
+                            val xml = res.optString("musicxml", "")
+                            require(xml.contains("<score-partwise")) { "未生成有效 MusicXML 乐谱" }
+                            return MediaTranscribeResult(
+                                musicXml = xml,
+                                title = res.optString("title", "链接扒谱"),
+                                summary = res.optString("summary", "解析完成"),
+                                modeUsed = res.optString("modeUsed", mode)
+                            )
+                        }
+                        "error" -> error(stObj.optString("error", "解析失败"))
+                    }
+                }
+                error("等待解析超时，请重试")
+            }
+        }
+
+        // Fallback to synchronous endpoint
+        onProgress(20, "正在解析链接并生成乐谱…", "约 12–30 秒")
         val conn = (URL("$cleanUrl/api/media/transcribe").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 5000
