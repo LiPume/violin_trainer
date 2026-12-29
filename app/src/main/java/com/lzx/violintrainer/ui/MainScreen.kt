@@ -82,7 +82,8 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     private var drill: Score? = null
     private val song get() = drill ?: scores[choice]
     private var speed = prefs.getInt(song.id, song.tempo)
-    private var clickEnabled = prefs.getBoolean("guide", false)
+    private var tempoFollow = prefs.getBoolean("tempo_follow", true) // default: steady BPM-guided cursor
+    private var clickEnabled = prefs.getBoolean("guide", true)
     private var omrServerUrl: String
         get() = prefs.getString("omr_server_url", "") ?: ""
         set(v) { prefs.edit().putString("omr_server_url", v.trim()).apply() }
@@ -1370,28 +1371,39 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
 
         if (!reviewMode) {
             val controls = host.stack(true)
-            controls.cell(host.action("$speed BPM", White, Blue, 14, Stroke, 11) { pickSpeed(true) }, 0.95f)
             controls.cell(
                 host.action(
-                    if (clickEnabled) "节拍：开" else "节拍：关",
-                    if (clickEnabled) Navy else White, if (clickEnabled) White else Ink, 14, Stroke, 11
+                    if (tempoFollow) "▶ 按拍领跑" else "🎯 等音慢练",
+                    if (tempoFollow) BlueSoft else White, if (tempoFollow) Blue else Ink, 13, if (tempoFollow) BlueBorder else Stroke, 11
+                ) {
+                    if (!recording && !saving) {
+                        tempoFollow = !tempoFollow; prefs.edit().putBoolean("tempo_follow", tempoFollow).apply(); show()
+                    }
+                },
+                1.15f
+            )
+            controls.cell(host.action("$speed BPM", White, Blue, 13, Stroke, 11) { pickSpeed(true) }, 0.9f)
+            controls.cell(
+                host.action(
+                    if (clickEnabled) "🔔 节拍开" else "🔕 节拍关",
+                    if (clickEnabled) Navy else White, if (clickEnabled) White else Ink, 13, Stroke, 11
                 ) {
                     if (!recording && !saving) {
                         clickEnabled = !clickEnabled; prefs.edit().putBoolean("guide", clickEnabled).apply(); show()
                     }
                 },
-                1f
+                1.0f
             )
             controls.cell(
                 host.action(
-                    if (rehearsal) "🛡 抗干扰开" else "🛡 抗干扰关",
-                    if (rehearsal) Green else White, if (rehearsal) White else Ink, 14, Stroke, 11
+                    if (rehearsal) "🛡 抗干扰" else "🛡 关",
+                    if (rehearsal) Green else White, if (rehearsal) White else Ink, 13, Stroke, 11
                 ) {
                     if (!recording && !saving) {
                         rehearsal = !rehearsal; prefs.edit().putBoolean("rehearsal", rehearsal).apply(); show()
                     }
                 },
-                1.15f
+                0.85f
             )
             body.put(controls, top = 8)
         }
@@ -1489,8 +1501,8 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         } else {
             status.text = when {
                 saving -> "正在复盘分析…"
-                clickEnabled -> "预备四拍 · 实时音高跟谱"
-                else -> "自由速度音高实时跟谱 · 随时可暂停或完成"
+                tempoFollow -> "按拍领跑：倒数 1 小节预备拍后光标按 $speed BPM 自动往下跳"
+                else -> "等音慢练：自由速度，拉对当前音符再跳下一音"
             }
             val row = host.stack(true)
             val previous = host.action("上次复盘", White, Navy, 14, Stroke, 12) {
@@ -1581,7 +1593,8 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         awake()
         guideIndex = -1
         val selected = song
-        follower = ScoreFollower(selected.notes, speed, clickEnabled)
+        val countInBeats = if (tempoFollow) max(2, selected.pulseCount).toDouble() else 0.0
+        follower = ScoreFollower(selected.notes, speed, tempoFollow, countInBeats)
         input.rehearsal = rehearsal
         input.calibration = ref
         input.targetMode = -1
@@ -1596,14 +1609,14 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
 
         val button = startStop
         input.start(ref, speed, true, {
-            if (clickEnabled) output.click(speed, if (selected.pulseCount == 4) 4 else 1, {}, { message("节拍启动失败，仍在录音") })
+            if (clickEnabled) output.click(speed, max(1, selected.pulseCount), {}, { message("节拍启动失败，仍在录音") })
         }, { f ->
             if (pausedRec) return@start
             val sec = max(0.0, f.sample.toDouble() / RATE)
             val s = sec.toInt()
             val duration = "%02d:%02d".format(s / 60, s % 60)
-            status.text = if (clickEnabled && sec * speed / 60.0 < 4.0) {
-                "预备拍 ${ceil(4.0 - sec * speed / 60.0).toInt()}"
+            status.text = if (tempoFollow && sec * speed / 60.0 < countInBeats) {
+                "预备拍 ${ceil(countInBeats - sec * speed / 60.0).toInt()}"
             } else "录音中 $duration"
 
             if (f.freq > 0 && !f.noisy) {
@@ -1623,7 +1636,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             if (closed || (startStop !== button && !saving)) return@start
             output.stop()
             recording = false; pausedRec = false; saving = true; awake()
-            val offset = if (clickEnabled) (4.0 * 60 / saved.bpm * RATE).toInt() - RATE / 8 else 0
+            val offset = if (tempoFollow) (countInBeats * 60 / saved.bpm * RATE).toInt() - RATE / 8 else 0
             val analysis = saved.frames.map { if (it.sample < offset) it.copy(freq = 0.0) else it }
             val data = saved.copy(frames = analysis)
             io.execute {

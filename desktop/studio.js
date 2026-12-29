@@ -124,7 +124,8 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
   let isRec = false;
   let isPaused = false;
   let recDiscarded = false;
-  let clickOn = false;
+  let followMode = localStorage.getItem("xy.followMode") || "tempo"; // "tempo" (按拍领跑) | "pitch" (等音慢练)
+  let clickOn = localStorage.getItem("xy.practiceClick") !== "0"; // default ON so tempo pulses are audible
   let antiNoise = localStorage.getItem("xy.practiceAnti") === "1";
   let sheetZoom = Number(localStorage.getItem("xy.sheetZoom") || 100);
   let recChunks = [];
@@ -134,6 +135,9 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
   let follower = null;
   let livePitchEngine = null;
   let liveHpf = null;
+  let activeGrid = Practice.parseMeterGrid("4/4");
+  let lastPulseIdx = -1;
+  let activeCountInSec = 0;
 
   const val = (id, lo, hi) => Math.max(lo, Math.min(hi, Number($(id)?.value || lo)));
   const bpm = () => val("tempo", 30, 240);
@@ -188,7 +192,12 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
   };
 
   function syncPracticeSwitches() {
-    $("tick").textContent = clickOn ? "节拍：开" : "节拍：关";
+    if ($("followModeBtn")) {
+      const isTempo = followMode === "tempo";
+      $("followModeBtn").textContent = isTempo ? "▶ 按拍领跑" : "🎯 等音慢练";
+      $("followModeBtn").classList.toggle("active", isTempo);
+    }
+    $("tick").textContent = clickOn ? "🔔 节拍声：开" : "🔕 节拍声：关";
     $("tick").classList.toggle("active", clickOn);
     $("practiceAntiNoise").textContent = antiNoise ? "🛡 抗干扰：开" : "🛡 抗干扰：关";
     $("practiceAntiNoise").classList.toggle("verified", antiNoise);
@@ -200,34 +209,53 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
     clicker = null;
   }
 
-  function startClicks() {
-    stopClicks();
+  function playBeatClick(pulseInBar, grid) {
+    if (!clickOn) return;
     const c = audio();
-    let beatIdx = 0;
-    const tick = () => {
-      if (isPaused) return;
-      const accent = beatIdx % 4 === 0;
-      beatIdx++;
-      const o = c.createOscillator();
-      const g = c.createGain();
-      o.frequency.value = accent ? 1420 : 980;
-      g.gain.setValueAtTime(accent ? 0.16 : 0.1, c.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + 0.035);
-      o.connect(g).connect(c.destination);
-      o.start();
-      o.stop(c.currentTime + 0.045);
-    };
-    tick();
-    clicker = setInterval(tick, 60000 / bpm());
+    const isMainAccent = pulseInBar === 0;
+    const isSubAccent = grid.subAccent > 0 && pulseInBar === grid.subAccent;
+    const o = c.createOscillator();
+    const g = c.createGain();
+    o.frequency.value = isMainAccent ? 1520 : isSubAccent ? 1180 : 920;
+    const vol = isMainAccent ? 0.18 : isSubAccent ? 0.13 : 0.085;
+    g.gain.setValueAtTime(vol, c.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + 0.036);
+    o.connect(g).connect(c.destination);
+    o.start();
+    o.stop(c.currentTime + 0.045);
   }
+
+  function renderLiveBeatDots(grid, litIndex = -1) {
+    const host = $("liveBeatDots");
+    if (!host) return;
+    if (host.childElementCount !== grid.pulsesPerBar) {
+      host.replaceChildren();
+      for (let i = 0; i < grid.pulsesPerBar; i++) {
+        const d = document.createElement("span");
+        d.className = "live-beat-dot" + (i === 0 || i === grid.subAccent ? " accent" : "");
+        host.append(d);
+      }
+    }
+    Array.from(host.children).forEach((el, i) => el.classList.toggle("lit", i === litIndex));
+  }
+
+  $("followModeBtn")?.addEventListener("click", () => {
+    if (isRec) { toast("录音中暂不可切换跟谱方式，请先暂停或完成"); return; }
+    followMode = followMode === "tempo" ? "pitch" : "tempo";
+    localStorage.setItem("xy.followMode", followMode);
+    syncPracticeSwitches();
+    toast(
+      followMode === "tempo"
+        ? "已切换为「按拍领跑」：倒数一小节预备拍后，音符按 BPM 哒哒哒自动往下跳"
+        : "已切换为「等音慢练」：自由速度，拉对当前音符才跳下一个音",
+      3600
+    );
+  });
 
   $("tick").onclick = () => {
     clickOn = !clickOn;
+    localStorage.setItem("xy.practiceClick", clickOn ? "1" : "0");
     syncPracticeSwitches();
-    if (isRec) {
-      if (clickOn && !isPaused) startClicks();
-      else stopClicks();
-    }
   };
   $("practiceAntiNoise").onclick = () => {
     antiNoise = !antiNoise;
@@ -235,7 +263,9 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
     syncPracticeSwitches();
   };
   $("tempo").onchange = () => {
-    if (clicker && !isPaused) startClicks();
+    if (isRec && follower) {
+      toast("速度调整将在下次录音生效");
+    }
   };
 
   function setRecControls(recording, paused = false) {
@@ -279,7 +309,7 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
     }
     if (firstEl) {
       const rect = firstEl.getBoundingClientRect();
-      if (rect.top < 150 || rect.bottom > window.innerHeight - 90) {
+      if (rect.top < 165 || rect.bottom > window.innerHeight - 130) {
         firstEl.scrollIntoView({ behavior: "smooth", block: "center" });
       }
     }
@@ -699,7 +729,9 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
 
     feedback.textContent = mode === "edit"
       ? "原地编辑已开启：所有改动实时保存并自动同步至练琴视图。"
-      : "点「开始录音练琴」即可实时音高跟谱，支持随时暂停、放弃重录或中途完成复盘。";
+      : followMode === "tempo"
+        ? "当前为「▶ 按拍领跑」：点开始录音后倒数 1 小节预备拍，光标即按速度一排排往下跳，跟着拉即可。"
+        : "当前为「🎯 等音慢练」：自由速度，拉对当前音符自动跳下一音；点上方可随时切回「按拍领跑」。";
 
     const tok = session;
     const version = signature();
@@ -855,7 +887,7 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
     saveDay(todayStr(), day);
   }
 
-  async function analyse(blob, tok, restored = false) {
+  async function analyse(blob, tok, restored = false, countInSec = 0) {
     if (tok !== session) return;
     stopClicks();
     renderPractice(false);
@@ -877,7 +909,14 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
         rate = 48000;
         if (tok !== session) return;
       }
-      const played = Practice.events(samples, rate, a4(), mpmDetector, antiNoise);
+      // Trim count-in silence/clicks before event extraction so count-in ticks never pollute intonation review
+      let analysisSamples = samples;
+      const trimOffset = countInSec > 0.2 ? Math.max(0, Math.floor((countInSec - 0.15) * rate)) : 0;
+      if (trimOffset > 0 && trimOffset < samples.length - rate * 0.5) {
+        analysisSamples = new Float32Array(samples.length);
+        analysisSamples.set(samples.subarray(trimOffset), trimOffset);
+      }
+      const played = Practice.events(analysisSamples, rate, a4(), mpmDetector, antiNoise);
       url = URL.createObjectURL(blob);
       player.src = url;
       showReview(Practice.align(targets, played), decoded.duration, restored);
@@ -921,7 +960,19 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
       recDiscarded = false;
       activeElapsedSec = 0;
       resumeAnchor = performance.now();
-      follower = new Practice.ScoreFollower(targets, { bpm: bpm(), clickEnabled: clickOn });
+      const curBpm = bpm();
+      activeGrid = Practice.parseMeterGrid(page.meter || "4/4");
+      const isTempoMode = followMode === "tempo";
+      const countInQuarters = isTempoMode ? activeGrid.barQuarters : 0;
+      activeCountInSec = (countInQuarters * 60) / curBpm;
+      const pulseSec = (activeGrid.quarterPerPulse * 60) / curBpm;
+      lastPulseIdx = -1;
+
+      follower = new Practice.ScoreFollower(targets, {
+        bpm: curBpm,
+        mode: followMode,
+        countInQuarters,
+      });
       livePitchEngine = new Practice.NearFieldPitchEngine(c.sampleRate);
       liveHpf = new Practice.ButterworthHPF4(c.sampleRate, 145);
       const buf4096 = new Float32Array(4096);
@@ -936,61 +987,97 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
         analyser = null;
         stopLiveFollowLoop();
         setRecControls(false, false);
-        if (!recDiscarded && recChunks.length) analyse(blob, tok);
+        if (!recDiscarded && recChunks.length) analyse(blob, tok, false, activeCountInSec);
         else feedback.textContent = "已放弃本次录音，随时可重新开始。";
       };
 
       rec.start(200);
       setRecControls(true, false);
-      if (clickOn) startClicks();
+      renderLiveBeatDots(activeGrid, -1);
+      if ($("liveBeatDots")) $("liveBeatDots").hidden = !isTempoMode && !clickOn;
       highlightFollowNote(0);
 
-      let lastTick = 0;
+      let lastPitchTs = 0;
       const followLoop = (ts) => {
         if (!isRec || tok !== session) return;
-        if (!isPaused && ts - lastTick >= 35) {
-          lastTick = ts;
+        if (!isPaused) {
           const elapsed = activeElapsedSec + (performance.now() - resumeAnchor) / 1000;
+
+          // Precision single-clock metronome & beat dot update (zero drift vs cursor!)
+          if (isTempoMode || clickOn) {
+            const pIdx = Math.floor(elapsed / pulseSec);
+            if (pIdx !== lastPulseIdx && pIdx >= 0) {
+              lastPulseIdx = pIdx;
+              const inBar = pIdx % activeGrid.pulsesPerBar;
+              renderLiveBeatDots(activeGrid, inBar);
+              playBeatClick(inBar, activeGrid);
+            }
+          }
+
           const mm = String(Math.floor(elapsed / 60)).padStart(2, "0");
           const ss = String(Math.floor(elapsed % 60)).padStart(2, "0");
-          if (clickOn) {
-            const beat = (elapsed * bpm()) / 60 - 4;
-            $("liveStatusText").textContent = beat < 0 ? `预备拍 ${Math.ceil(-beat)}` : `录音中 ${mm}:${ss}`;
+          if (isTempoMode && elapsed < activeCountInSec) {
+            const leftPulses = Math.max(1, activeGrid.pulsesPerBar - Math.floor(elapsed / pulseSec));
+            $("liveStatusText").textContent = `预备拍 ${leftPulses}（${activeGrid.num}/${activeGrid.den} · ${curBpm} BPM）`;
+            $("liveFollowHint").textContent = "准备起弓，预备拍结束即按拍自动领跑…";
           } else {
             $("liveStatusText").textContent = `录音中 ${mm}:${ss}`;
           }
 
-          analyser.getFloatTimeDomainData(buf4096);
-          let freq = 0, rms = 0, noisy = false;
-          if (antiNoise) {
-            const res = livePitchEngine.analyze(buf4096, {
-              sr: c.sampleRate, a4: a4(), mode: -1, trackLock: true, isFullWindow: true,
-            });
-            freq = res.freq; rms = res.rms; noisy = res.noisy;
-          } else {
-            liveHpf.reset();
-            const filt = liveHpf.processBlock(buf4096.subarray(2048), buf2048);
-            let sq = 0;
-            for (let i = 0; i < filt.length; i++) sq += filt[i] * filt[i];
-            rms = Math.sqrt(sq / filt.length);
-            if (rms > 0.0016) {
-              const [f, q] = mpmDetector.findPitch(filt, c.sampleRate);
-              if (f >= 180 && f <= 2650 && q >= 0.8 && Number.isFinite(f)) freq = f;
-              else noisy = rms > 0.025;
+          let info = null;
+          let rms = 0;
+          let noisy = false;
+          if (ts - lastPitchTs >= 32) {
+            lastPitchTs = ts;
+            analyser.getFloatTimeDomainData(buf4096);
+            let freq = 0;
+            if (antiNoise) {
+              const res = livePitchEngine.analyze(buf4096, {
+                sr: c.sampleRate, a4: a4(), mode: -1, trackLock: true, isFullWindow: true,
+              });
+              freq = res.freq; rms = res.rms; noisy = res.noisy;
+            } else {
+              liveHpf.reset();
+              const filt = liveHpf.processBlock(buf4096.subarray(2048), buf2048);
+              let sq = 0;
+              for (let i = 0; i < filt.length; i++) sq += filt[i] * filt[i];
+              rms = Math.sqrt(sq / filt.length);
+              if (rms > 0.0016) {
+                const [f, q] = mpmDetector.findPitch(filt, c.sampleRate);
+                if (f >= 180 && f <= 2650 && q >= 0.8 && Number.isFinite(f)) freq = f;
+                else noisy = rms > 0.025;
+              }
+            }
+
+            $("liveNoisyPill").hidden = !noisy;
+            info = freq > 0 ? Practice.describePitch(freq, a4(), -1) : null;
+            const chip = $("livePitchChip");
+            if (info) {
+              chip.textContent = `${info.name} (${info.cents >= 0 ? "+" : ""}${info.cents}¢)`;
+              const curTarget = currentHighlightIdx >= 0 ? targets[currentHighlightIdx] : null;
+              const diffFromTarget = curTarget ? Math.round((info.midi - curTarget.key) * 100) : info.cents;
+              chip.className =
+                "live-pitch-chip " +
+                (Math.abs(diffFromTarget) <= 14 ? "in-tune" : diffFromTarget > 0 ? "sharp" : "flat");
+            } else {
+              chip.textContent = "—";
+              chip.className = "live-pitch-chip";
             }
           }
 
-          $("liveNoisyPill").hidden = !noisy;
-          const info = freq > 0 ? Practice.describePitch(freq, a4(), -1) : null;
-          $("livePitchChip").textContent = info
-            ? `${info.name} (${info.cents >= 0 ? "+" : ""}${info.cents}¢)`
-            : "—";
-
-          const curIdx = follower.update({ midi: info?.midi ?? null, rms, elapsedSec: elapsed });
-          if (curIdx >= 0) {
-            highlightFollowNote(curIdx);
-            const curN = targets[curIdx];
-            $("liveFollowHint").textContent = `跟谱：第 ${curN.bar} 小节 · ${curN.label} (${curIdx + 1}/${targets.length})`;
+          // In tempo mode update every frame (~16ms) for razor-sharp visual beat jumps!
+          if (isTempoMode || info !== null || rms > 0) {
+            const curIdx = follower.update({ midi: info?.midi ?? null, rms, elapsedSec: elapsed });
+            if (curIdx >= 0) {
+              highlightFollowNote(curIdx);
+              const curN = targets[curIdx];
+              $("liveFollowHint").textContent = `${isTempoMode ? "按拍领跑" : "等音慢练"}：第 ${curN.bar} 小节 · ${curN.label} (${curIdx + 1}/${targets.length})`;
+            }
+          }
+          if (follower.finished) {
+            toast("全曲演奏完毕，正在生成音准复盘报告…", 2600);
+            $("finishRec").click();
+            return;
           }
           if (elapsed >= 300) { $("finishRec").click(); return; }
         }
@@ -1010,13 +1097,11 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
     if (!isPaused) {
       activeElapsedSec += (performance.now() - resumeAnchor) / 1000;
       if (rec.state === "recording") rec.pause();
-      stopClicks();
       setRecControls(true, true);
       $("liveStatusText").textContent = `已暂停 (${Math.floor(activeElapsedSec)} 秒)`;
     } else {
       resumeAnchor = performance.now();
       if (rec.state === "paused") rec.resume();
-      if (clickOn) startClicks();
       setRecControls(true, false);
     }
   };

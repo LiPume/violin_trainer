@@ -100,7 +100,8 @@ class Detector {
 class ScoreFollower(
     private val notes: List<Note>,
     private val bpm: Int,
-    private val clickEnabled: Boolean
+    private val tempoGuided: Boolean,
+    private val countInBeats: Double = 4.0
 ) {
     var cursor: Int = 0
         private set
@@ -116,25 +117,16 @@ class ScoreFollower(
         val db = 20.0 * log10(max(1e-6, frame.level))
         val curMidi = if (frame.freq > 0.0 && frame.freq.isFinite() && !frame.noisy) midi(frame.freq, ref) else null
 
-        if (clickEnabled) {
-            val beat = elapsedSec * bpm / 60.0 - 4.0
-            if (beat < -0.25) return -1
-            var beatIdx = 0
+        // Tempo-guided mode: steady BPM-locked progression beat-by-beat, never stalling for pitch
+        if (tempoGuided) {
+            val beat = elapsedSec * bpm / 60.0 - countInBeats
+            if (beat < 0.0) return -1
+            var beatIdx = -1
             for (i in notes.indices) {
-                if (notes[i].start <= beat + 0.15) beatIdx = i else break
+                if (notes[i].start <= beat + 0.04) beatIdx = i else break
             }
-            if (curMidi != null) {
-                val lo = max(cursor, beatIdx - 2)
-                val hi = min(notes.lastIndex, beatIdx + 2)
-                for (k in lo..hi) {
-                    if (abs(curMidi - notes[k].key) <= 0.65) {
-                        cursor = k
-                        started = true
-                        return cursor
-                    }
-                }
-            }
-            cursor = max(cursor, beatIdx)
+            if (beatIdx < 0) return -1
+            cursor = beatIdx
             started = true
             return cursor
         }

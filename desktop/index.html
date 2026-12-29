@@ -219,12 +219,13 @@
           </select>
           <div id="pageTabsPractice" class="mini-tabs" hidden></div>
           <button class="btn sm" id="pickBars">选小节</button>
+          <button class="btn sm active" id="followModeBtn" title="切换跟谱方式：按拍领跑（光标随 BPM 哒哒哒自动往下跳）或等音慢练（拉对一个音走一个音）">▶ 按拍领跑</button>
           <label class="inline-pill compact">
             <span>速度</span>
             <input type="number" id="tempo" value="80" min="30" max="240">
             <span>BPM</span>
           </label>
-          <button class="btn sm" id="tick">节拍：关</button>
+          <button class="btn sm active" id="tick">🔔 节拍声：开</button>
           <button class="btn sm" id="practiceAntiNoise">🛡 抗干扰：关</button>
           <button class="btn sm ghost" id="toggleOriginal" hidden>原谱对照</button>
         </div>
@@ -285,9 +286,10 @@
       <div id="liveBanner" class="live-banner" hidden>
         <span class="rec-dot" id="recDot"></span>
         <strong id="liveStatusText">准备就绪</strong>
+        <div class="live-beat-dots" id="liveBeatDots" aria-hidden="true"></div>
         <span class="live-pitch-chip" id="livePitchChip">—</span>
         <span class="live-noisy-pill" id="liveNoisyPill" hidden>NOISY</span>
-        <span class="live-follow-hint" id="liveFollowHint">音高实时跟谱中</span>
+        <span class="live-follow-hint" id="liveFollowHint">按拍领跑跟谱中</span>
       </div>
 
       <!-- 复盘评分与最灾难片段面板 -->

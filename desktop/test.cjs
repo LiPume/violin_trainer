@@ -140,6 +140,31 @@ test("NearFieldPitchEngine rejects heavy <185Hz ensemble rumble and locks near-f
   assert.ok(Math.abs(last.midi - 69.18) < 0.05);
 });
 
+test("ScoreFollower tempo mode advances smoothly beat-by-beat (including 6/8 Snow Waltz grid) without waiting for pitch", () => {
+  const grid = Practice.parseMeterGrid("6/8");
+  assert.equal(grid.pulsesPerBar, 6);
+  assert.equal(grid.quarterPerPulse, 0.5);
+  assert.equal(grid.barQuarters, 3);
+  const targets = [
+    { key: 69, beat: 0.0, bar: 1, length: 0.5 },
+    { key: 71, beat: 0.5, bar: 1, length: 0.5 },
+    { key: 73, beat: 1.0, bar: 1, length: 0.5 },
+    { key: 74, beat: 1.5, bar: 1, length: 0.5 },
+    { key: 76, beat: 2.0, bar: 1, length: 1.0 },
+  ];
+  const f = new Practice.ScoreFollower(targets, { bpm: 80, mode: "tempo", countInQuarters: grid.barQuarters });
+  // 80 BPM -> 1 quarter = 0.75s -> 3-quarter count-in = 2.25s; each eighth = 0.375s
+  assert.equal(f.update({ midi: null, rms: 0, elapsedSec: 1.0 }), -1);
+  assert.equal(f.update({ midi: null, rms: 0, elapsedSec: 2.26 }), 0);
+  assert.equal(f.update({ midi: null, rms: 0, elapsedSec: 2.65 }), 1);
+  assert.equal(f.update({ midi: null, rms: 0, elapsedSec: 3.05 }), 2);
+  assert.equal(f.update({ midi: null, rms: 0, elapsedSec: 3.45 }), 3);
+  assert.equal(f.update({ midi: null, rms: 0, elapsedSec: 3.85 }), 4);
+  assert.equal(f.finished, false);
+  f.update({ midi: null, rms: 0, elapsedSec: 5.5 });
+  assert.equal(f.finished, true);
+});
+
 test("ScoreFollower tracks free-tempo melody and repeated notes", () => {
   const targets = [
     { key: 62, beat: 0, bar: 1, length: 1 },

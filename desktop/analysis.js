@@ -510,21 +510,40 @@
     }
   }
 
+  function parseMeterGrid(meterStr = "4/4") {
+    const [rawN, rawD] = String(meterStr || "4/4").split("/").map((x) => parseInt(x, 10));
+    const num = Number.isFinite(rawN) && rawN > 0 ? rawN : 4;
+    const den = Number.isFinite(rawD) && rawD > 0 ? rawD : 4;
+    const quarterPerPulse = 4 / den; // 4/4 -> 1.0, 3/4 -> 1.0, 6/8 -> 0.5
+    const pulsesPerBar = num;
+    const barQuarters = pulsesPerBar * quarterPerPulse;
+    const subAccent = num === 6 && den === 8 ? 3 : num === 5 ? 3 : -1;
+    return { num, den, pulsesPerBar, quarterPerPulse, barQuarters, subAccent };
+  }
+
   /**
-   * Real-time Online Score Follower (pitch-driven + optional metronome fusion).
-   * Tracks the live violinist smoothly even in free-tempo mode without requiring clicks.
+   * Real-time Online Score Follower supporting two clear modes:
+   * - mode="tempo" (default when rhythm-guided): advances smoothly beat-by-beat along the BPM timeline
+   *   after 1 full count-in bar (matching the score's real time signature, e.g. 6/8, 3/4, 4/4).
+   * - mode="pitch": free-tempo note-by-note waiting follower that advances only when each pitch is played.
    */
   class ScoreFollower {
-    constructor(targets, { bpm = 80, clickEnabled = false } = {}) {
+    constructor(targets, { bpm = 80, clickEnabled = false, mode = null, countInQuarters = null } = {}) {
       this.targets = targets || [];
       this.bpm = bpm;
-      this.clickEnabled = clickEnabled;
+      this.mode = mode || (clickEnabled ? "tempo" : "pitch");
+      this.clickEnabled = this.mode === "tempo";
+      this.countInQuarters = countInQuarters != null ? countInQuarters : 4;
+      this.totalQuarters = this.targets.length
+        ? Math.max(...this.targets.map((n) => (n.beat || 0) + (n.length || 0.5)))
+        : 0;
       this.reset();
     }
 
     reset() {
       this.cursor = 0;
       this.started = false;
+      this.finished = false;
       this.holdOnCurrent = 0;
       this.lookaheadHits = new Map();
       this.prevDb = -90;
@@ -536,33 +555,27 @@
       if (!this.targets.length) return -1;
       const db = 20 * Math.log10(Math.max(1e-6, rms || 0));
 
-      // If metronome guide is enabled, compute soft beat prior (after 4 count-in beats)
-      if (this.clickEnabled) {
-        const beat = (elapsedSec * this.bpm) / 60 - 4;
-        if (beat < -0.25) return -1; // still in count-in
-        let beatIdx = 0;
+      // Tempo-guided mode: steady metronome-locked cursor progression bar-by-bar, line-by-line!
+      if (this.mode === "tempo") {
+        const beat = (elapsedSec * this.bpm) / 60 - this.countInQuarters;
+        if (beat < 0) return -1; // still in count-in bar
+        if (this.totalQuarters > 0 && beat > this.totalQuarters + 1.0) {
+          this.finished = true;
+        }
+        // Find the exact note whose interval [beat, beat + length) covers current beat (or latest started note)
+        let activeIdx = -1;
         for (let i = 0; i < this.targets.length; i++) {
-          if (this.targets[i].beat <= beat + 0.15) beatIdx = i;
+          const n = this.targets[i];
+          if (n.beat <= beat + 0.04) activeIdx = i;
           else break;
         }
-        // Fuse beat prior with pitch match within [beatIdx-2, beatIdx+2]
-        if (midi != null) {
-          const lo = Math.max(this.cursor, beatIdx - 2);
-          const hi = Math.min(this.targets.length - 1, beatIdx + 2);
-          for (let k = lo; k <= hi; k++) {
-            if (Math.abs(midi - this.targets[k].key) <= 0.65) {
-              this.cursor = k;
-              this.started = true;
-              return this.cursor;
-            }
-          }
-        }
-        this.cursor = Math.max(this.cursor, beatIdx);
+        if (activeIdx < 0) return -1; // leading rest before first note
+        this.cursor = activeIdx;
         this.started = true;
         return this.cursor;
       }
 
-      // Pure pitch-driven score following (free tempo)
+      // Pure pitch-driven score following (wait-for-note free tempo)
       if (midi == null) {
         this.dipped = true;
         this.prevDb = db;
@@ -888,6 +901,7 @@
     ButterworthHPF4,
     NearFieldPitchEngine,
     ScoreFollower,
+    parseMeterGrid,
     plan,
     events,
     align,
