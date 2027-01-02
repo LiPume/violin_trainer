@@ -21,6 +21,7 @@
 <script defer src="vendor/pitchy.js"></script>
 <script defer src="analysis.js"></script>
 <!-- local-library -->
+<!-- pwa-sync-default -->
 <script defer src="sync.js"></script>
 <script defer src="updater.js"></script>
 <script defer src="tuner_ui.js"></script>
@@ -29,21 +30,103 @@
 <script defer src="studio.js"></script>
 </head>
 <body>
-<div class="app-frame">
+<!-- ==================== 首屏登录/注册门户（参考 Stock-Radar 深海仪表双栏美学，30 天免登录） ==================== -->
+<div id="authGate" class="auth-gate" hidden>
+  <div class="auth-card">
+    <aside class="auth-instrument">
+      <div class="auth-inst-head"><span class="radar-gold-dot"></span>多端乐谱与练琴云同步</div>
+      <div class="auth-scope" aria-hidden="true">
+        <div class="auth-ring r1"></div>
+        <div class="auth-ring r2"></div>
+        <div class="auth-ring r3"></div>
+        <div class="auth-axis-x"></div>
+        <div class="auth-axis-y"></div>
+        <div class="auth-clef">𝄞</div>
+        <span class="auth-dot-gold"></span>
+        <span class="auth-dot-mint"></span>
+      </div>
+      <div class="auth-inst-foot">
+        <strong class="auth-brand-big">弦音工作台</strong>
+        <p>专业抗干扰小提琴调音、电子谱跟拍复盘，电脑 · iPad · 手机多端自动同步您的曲库与练琴日历。</p>
+      </div>
+    </aside>
+
+    <section class="auth-panel">
+      <div class="auth-panel-top">
+        <div class="auth-badge-ico">𝄞</div>
+        <span class="auth-ver-tag">v3.2</span>
+      </div>
+      <h1 id="authHeading">弦音账号登录</h1>
+      <p class="auth-lead" id="authLead">登录后自动缓存 30 天，您导入的乐谱、文件夹与练琴打卡跨设备自动保存。</p>
+
+      <div class="sync-mode-tabs auth-tabs">
+        <button type="button" class="sm-tab active" id="gateTabLogin">账号登录</button>
+        <button type="button" class="sm-tab" id="gateTabReg">注册新账号</button>
+      </div>
+
+      <form id="gateAuthForm" class="auth-form">
+        <label class="auth-field">
+          <span>账号（手机号或用户名）</span>
+          <input type="text" id="gateAccount" class="auth-input" autocomplete="username" placeholder="请输入手机号或用户名" required>
+        </label>
+        <label class="auth-field">
+          <span>登录密码</span>
+          <div class="auth-pass-wrap">
+            <input type="password" id="gatePassword" class="auth-input" autocomplete="current-password" placeholder="请输入密码" required>
+            <button type="button" id="gateRevealBtn" class="auth-eye-btn" aria-label="显示或隐藏密码">👁</button>
+          </div>
+        </label>
+        <label class="auth-field" id="gateConfirmWrap" hidden>
+          <span>确认密码</span>
+          <input type="password" id="gateConfirm" class="auth-input" autocomplete="new-password" placeholder="再次输入密码">
+        </label>
+
+        <details id="gateAdvBox" class="sync-adv-box">
+          <summary>⚙ 高级：自定义同步服务器</summary>
+          <label class="auth-field" style="margin-top:8px">
+            <span>同步服务地址</span>
+            <input type="url" id="gateServer" class="auth-input sm" placeholder="https://你的服务器/violin-api">
+          </label>
+        </details>
+
+        <div id="gateMsg" class="sync-msg" hidden></div>
+
+        <button type="submit" id="gateSubmitBtn" class="auth-primary-btn">
+          <span id="gateSubmitText">登录弦音工作台</span>
+          <span>›</span>
+        </button>
+
+        <div class="auth-links-row">
+          <button type="button" id="gateSwitchModeLink" class="auth-quiet-link">新用户？注册个人账号</button>
+          <span class="auth-sep">·</span>
+          <button type="button" id="gateSkipBtn" class="auth-quiet-link">暂不登录，离线使用 →</button>
+        </div>
+      </form>
+
+      <div class="auth-conn-bar">
+        <span class="auth-conn-dot" id="gateConnDot"></span>
+        <span id="gateConnText">正在检测云同步服务…</span>
+        <button type="button" id="gateRetryBtn" class="auth-retry-btn" hidden>重试</button>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div class="app-frame" id="appFrame">
   <!-- 顶部通栏导航（Stock-Radar 风格紧凑精致导航 + 云同步账户状态胶囊 + 一键更新） -->
   <header class="topbar">
     <div class="brand" id="brandHome" title="回到我的曲库工作台">
       <div class="brand-mark">𝄞</div>
       <div class="brand-text">
         <strong>弦音</strong>
-        <span>3.1</span>
+        <span>3.2</span>
       </div>
     </div>
 
     <nav class="seg-tabs" role="tablist" aria-label="主功能导航">
+      <button class="seg-tab" data-view="tuner" role="tab" aria-selected="false">🎯 调音与节拍</button>
       <button class="seg-tab active" data-view="library" role="tab" aria-selected="true">📁 曲库工作台</button>
       <button class="seg-tab" data-view="scales" role="tab" aria-selected="false">🪜 音阶陪练</button>
-      <button class="seg-tab" data-view="tuner" role="tab" aria-selected="false">🎯 调音与节拍</button>
       <button class="seg-tab" data-view="calendar" role="tab" aria-selected="false">📅 练习日历</button>
     </nav>
 
@@ -812,11 +895,11 @@
   </div>
 </dialog>
 
-<!-- iPhone / 窄屏底部原生感 4 格导航栏（桌面端自动隐藏） -->
+<!-- iPhone / 窄屏底部原生感 4 格导航栏（调音放首位，桌面端自动隐藏） -->
 <nav id="mobileTabBar" class="mobile-tab-bar" aria-label="移动端主导航">
+  <button class="mtab" data-view="tuner"><span>🎯</span><small>调音</small></button>
   <button class="mtab active" data-view="library"><span>📁</span><small>曲库</small></button>
   <button class="mtab" data-view="scales"><span>🪜</span><small>音阶</small></button>
-  <button class="mtab" data-view="tuner"><span>🎯</span><small>调音</small></button>
   <button class="mtab" data-view="calendar"><span>📅</span><small>日历</small></button>
 </nav>
 

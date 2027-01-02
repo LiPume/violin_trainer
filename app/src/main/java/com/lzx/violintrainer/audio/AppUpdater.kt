@@ -15,7 +15,7 @@ import java.net.URL
  * and hands off cleanly to Android's system package installer via ApkFileProvider.
  */
 object AppUpdater {
-    const val CURRENT_VERSION = "3.1.0"
+    const val CURRENT_VERSION = "3.2.0"
     private const val LATEST_API = "https://api.github.com/repos/LiPume/violin_trainer/releases/latest"
 
     data class ReleaseInfo(

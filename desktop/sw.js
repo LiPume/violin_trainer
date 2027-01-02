@@ -1,5 +1,5 @@
 /* Violin Trainer 3.1 PWA Service Worker — Offline-capable with instant hot-update on new deployments. */
-const CACHE_NAME = "xianyin-pwa-v3.1.0";
+const CACHE_NAME = "xianyin-pwa-v3.2.0";
 const PRECACHE = [
   "./",
   "./index.html",

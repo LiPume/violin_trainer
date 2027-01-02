@@ -1802,6 +1802,7 @@ $("syncLoginForm")?.addEventListener("submit", async (e) => {
   setSyncFormMessage("正在连接云同步服务器…", true);
   try {
     await window.CloudSync.login({ serverUrl, account, password, register: syncModeRegister });
+    localStorage.removeItem("xy.authSkipped");
     $("syncPasswordInput").value = "";
     $("syncLoginForm").hidden = true;
     $("syncLoggedInPane").hidden = false;
@@ -1828,10 +1829,169 @@ $("syncTriggerBtn")?.addEventListener("click", async () => {
 $("syncLogoutBtn")?.addEventListener("click", () => {
   if (!confirm("退出云同步不会删除本机乐谱，确定退出当前账号？")) return;
   window.CloudSync.logout();
-  $("syncLoggedInPane").hidden = true;
-  $("syncLoginForm").hidden = false;
+  localStorage.removeItem("xy.authSkipped");
+  $("syncModal")?.close();
   refreshSyncUi();
-  toast("已退出云同步账号");
+  showAuthGate(false);
+  toast("已退出账号");
+});
+
+// ==================== 3.2 Stock-Radar 风格首屏注册/登录门户（全端统一 + github.io 默认落地调音） ====================
+const isWebPwaEnv = () => !window.webkit?.messageHandlers?.omrCheck;
+const defaultLandingView = () => (isWebPwaEnv() ? "tuner" : "library");
+
+let gateRegistering = false;
+
+function setGateMessage(text, isOk = false) {
+  const el = $("gateMsg");
+  if (!el) return;
+  if (!text) { el.hidden = true; return; }
+  el.hidden = false;
+  el.textContent = text;
+  el.classList.toggle("ok", isOk);
+}
+
+function setGateMode(register) {
+  gateRegistering = !!register;
+  $("gateTabLogin")?.classList.toggle("active", !gateRegistering);
+  $("gateTabReg")?.classList.toggle("active", gateRegistering);
+  if ($("authHeading")) $("authHeading").textContent = gateRegistering ? "注册个人账号" : "弦音账号登录";
+  if ($("authLead")) {
+    $("authLead").textContent = gateRegistering
+      ? "注册一个专属账号，自动缓存 30 天，电脑、iPad 与手机随时互通您保存的曲谱与练琴记录。"
+      : "登录后自动缓存 30 天，您导入的乐谱、文件夹与练琴打卡跨设备自动保存。";
+  }
+  if ($("gateConfirmWrap")) $("gateConfirmWrap").hidden = !gateRegistering;
+  if ($("gateConfirm")) $("gateConfirm").required = gateRegistering;
+  if ($("gatePassword")) $("gatePassword").placeholder = gateRegistering ? "请设置至少 4 位密码" : "请输入密码";
+  if ($("gateSubmitText")) $("gateSubmitText").textContent = gateRegistering ? "完成注册并进入" : "登录弦音工作台";
+  if ($("gateSwitchModeLink")) {
+    $("gateSwitchModeLink").textContent = gateRegistering ? "已有账号？直接登录" : "新用户？注册个人账号";
+  }
+  setGateMessage("");
+}
+
+async function probeGateServer() {
+  const dot = $("gateConnDot");
+  const txt = $("gateConnText");
+  const retry = $("gateRetryBtn");
+  const url = ($("gateServer")?.value || window.CloudSync?.getConfig().serverUrl || window.__DEFAULT_SYNC_URL || "").trim();
+  if (!dot || !txt) return;
+  if (!url) {
+    dot.className = "auth-conn-dot offline";
+    txt.textContent = "离线模式就绪（如需多端云同步可点上方「自定义同步服务器」）";
+    if (retry) retry.hidden = true;
+    return;
+  }
+  dot.className = "auth-conn-dot";
+  txt.textContent = "正在连接云同步服务…";
+  if (retry) retry.hidden = true;
+  const ok = await window.CloudSync.checkHealth(url);
+  if (ok) {
+    dot.className = "auth-conn-dot online";
+    txt.textContent = "云同步后端已连接";
+    if (retry) retry.hidden = true;
+  } else {
+    dot.className = "auth-conn-dot offline";
+    txt.textContent = "云同步后端暂未连接（可先点上方离线使用）";
+    if (retry) retry.hidden = false;
+  }
+}
+
+function showAuthGate(registerDefault = false) {
+  const gate = $("authGate");
+  const frame = $("appFrame");
+  if (!gate || !frame) return;
+  const cfg = window.CloudSync?.getConfig() || {};
+  const effectiveUrl = cfg.serverUrl || window.__DEFAULT_SYNC_URL || "";
+  if ($("gateServer")) $("gateServer").value = effectiveUrl;
+  if ($("gateAdvBox")) $("gateAdvBox").open = false;
+  if ($("gateAccount") && cfg.account) $("gateAccount").value = cfg.account;
+  setGateMode(registerDefault);
+  frame.hidden = true;
+  if ($("mobileTabBar")) $("mobileTabBar").hidden = true;
+  gate.hidden = false;
+  probeGateServer();
+}
+
+function enterAppWorkspace({ doSync = false } = {}) {
+  const gate = $("authGate");
+  const frame = $("appFrame");
+  if (gate) gate.hidden = true;
+  if (frame) frame.hidden = false;
+  if ($("mobileTabBar")) $("mobileTabBar").hidden = false;
+  refreshSyncUi();
+  switchView(defaultLandingView());
+  if (doSync && window.CloudSync?.isLoggedIn()) {
+    window.CloudSync.syncNow(syncHooks, { silent: true });
+  }
+}
+
+$("gateTabLogin")?.addEventListener("click", () => setGateMode(false));
+$("gateTabReg")?.addEventListener("click", () => setGateMode(true));
+$("gateSwitchModeLink")?.addEventListener("click", () => setGateMode(!gateRegistering));
+$("gateRetryBtn")?.addEventListener("click", () => probeGateServer());
+$("gateServer")?.addEventListener("change", () => probeGateServer());
+
+$("gateRevealBtn")?.addEventListener("click", () => {
+  const inp = $("gatePassword");
+  const conf = $("gateConfirm");
+  if (!inp) return;
+  const show = inp.type === "password";
+  inp.type = show ? "text" : "password";
+  if (conf) conf.type = show ? "text" : "password";
+  $("gateRevealBtn").textContent = show ? "🙈" : "👁";
+});
+
+$("gateSkipBtn")?.addEventListener("click", () => {
+  localStorage.setItem("xy.authSkipped", "1");
+  enterAppWorkspace({ doSync: false });
+  toast("已进入离线模式，随时可点右上角登录云同步", 3200);
+});
+
+$("gateAuthForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const serverUrl = ($("gateServer")?.value || window.CloudSync?.getConfig().serverUrl || window.__DEFAULT_SYNC_URL || "").trim();
+  const account = ($("gateAccount")?.value || "").trim();
+  const password = $("gatePassword")?.value || "";
+  const confirmPwd = $("gateConfirm")?.value || "";
+
+  if (!account) {
+    setGateMessage("请输入账号（手机号或用户名）");
+    return;
+  }
+  if (gateRegistering) {
+    if (password.length < 4) {
+      setGateMessage("密码至少 4 位");
+      return;
+    }
+    if (password !== confirmPwd) {
+      setGateMessage("两次输入的密码不一致");
+      return;
+    }
+  }
+  if (!serverUrl) {
+    if ($("gateAdvBox")) $("gateAdvBox").open = true;
+    setGateMessage("请先在下方「自定义同步服务器」填入同步服务地址，或点击「暂不登录，离线使用」");
+    return;
+  }
+
+  const btn = $("gateSubmitBtn");
+  btn.disabled = true;
+  setGateMessage(gateRegistering ? "正在创建账号并初始化云端曲库…" : "正在登录并同步曲库…", true);
+  try {
+    await window.CloudSync.login({ serverUrl, account, password, register: gateRegistering });
+    $("gatePassword").value = "";
+    if ($("gateConfirm")) $("gateConfirm").value = "";
+    localStorage.removeItem("xy.authSkipped");
+    enterAppWorkspace({ doSync: false });
+    await window.CloudSync.syncNow(syncHooks, { silent: false });
+    renderLibraryView();
+  } catch (err) {
+    setGateMessage(err.message || "连接失败，请检查账号密码或云同步服务状态", false);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 $("choose").onclick = $("import").onclick = () => $("files").click();
@@ -1860,11 +2020,16 @@ async function start() {
       .filter((a) => a.src || a.digital)
       .sort((a, b) => a.name.localeCompare(b.name, "zh", { numeric: true }))
   );
-  // Start cleanly on the Stock-Radar style Library Workspace
-  refreshSyncUi();
-  switchView("library");
-  if (window.CloudSync?.isLoggedIn()) {
-    window.CloudSync.syncNow(syncHooks, { silent: true });
+
+  // Show Stock-Radar style Auth Gate on first launch when not logged in;
+  // once signed in (30-day cache) or explicitly skipped, enter directly into the right landing page
+  // (github.io / iPhone / iPad -> Tuner first; macOS desktop app -> Library Workspace).
+  const loggedIn = !!window.CloudSync?.isLoggedIn();
+  const skipped = localStorage.getItem("xy.authSkipped") === "1";
+  if (loggedIn || skipped) {
+    enterAppWorkspace({ doSync: loggedIn });
+  } else {
+    showAuthGate(false);
   }
 }
 start();

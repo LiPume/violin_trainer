@@ -1,5 +1,5 @@
 {
-  "version": "3.1.0",
+  "version": "3.2.0",
   "releaseUrl": "https://github.com/LiPume/violin_trainer/releases/latest",
-  "notes": "新增 iPhone / iPad 全屏自适应 PWA 与自动热更新，支持 macOS 与 Android 应用内一键检查并安装更新"
+  "notes": "三端新增 Stock-Radar 风格首屏注册/登录门户页，iPhone/iPad 在线版默认直达调音器，支持 30 天免登录跨端云同步曲库"
 }

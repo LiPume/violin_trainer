@@ -1,4 +1,4 @@
-<h1 align="center">𝄞 弦音 · Violin Trainer 3.1</h1>
+<h1 align="center">𝄞 弦音 · Violin Trainer 3.2</h1>
 
 <p align="center">
   <strong>面向独奏练习与乐团排练的小提琴全平台工作台（macOS + iPhone / iPad + Android + 自托管云同步）</strong><br />
@@ -8,7 +8,7 @@
 <p align="center">
   <a href="https://lipume.github.io/violin_trainer/"><strong>📱 iPhone / iPad 直接打开</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><strong>下载 v3.1.0 安装包</strong></a>
+  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><strong>下载 v3.2.0 安装包</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="docs/QUICKSTART.md"><strong>3 分钟快速上手指南</strong></a>
   &nbsp;&middot;&nbsp;
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><img src="https://img.shields.io/badge/Release-v3.1.0-2563eb?style=flat-square" alt="Release v3.1.0" /></a>
+  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><img src="https://img.shields.io/badge/Release-v3.2.0-2563eb?style=flat-square" alt="Release v3.2.0" /></a>
   <a href="https://lipume.github.io/violin_trainer/"><img src="https://img.shields.io/badge/iPhone%20%2F%20iPad-PWA%20全屏免装-7c3aed?style=flat-square" alt="iOS iPadOS PWA" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20APK-059669?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal%20DMG-102a4c?style=flat-square" alt="macOS Universal" />
@@ -41,14 +41,14 @@
 
 ### 1. 下载对应设备或直接打开 iPhone / iPad 版
 
-前往 [**GitHub Releases 最新版 (v3.1.0)**](https://github.com/LiPume/violin_trainer/releases/latest) 下载，或直接用苹果设备 Safari 打开在线全屏版，**后续新版本均支持在应用内直接一键更新，无需再手动重装**：
+前往 [**GitHub Releases 最新版 (v3.2.0)**](https://github.com/LiPume/violin_trainer/releases/latest) 下载，或直接用苹果设备 Safari 打开在线全屏版（登录后**默认直达调音器**），**后续新版本均支持在应用内直接一键更新，无需再手动重装**：
 
 | 平台 | 获取方式 | 更新方式 |
 | --- | --- | --- |
-| **iPhone / iPad (iOS / iPadOS)** | Safari 打开 [**https://lipume.github.io/violin_trainer/**](https://lipume.github.io/violin_trainer/) → 点「分享」→「添加到主屏幕」 | **自动热更新**：每次打开自动检测新版，点一下 1 秒在线刷新，免 7 天签名过期 |
-| **macOS 电脑** | `Xianyin-macOS-Universal-3.1.0.dmg`（Apple Silicon & Intel 通用） | **应用内一键更新**：点右上角版本徽章自动下载、保留个人曲库并重启升级 |
-| **Android 手机** | `ViolinTrainer-3.1.0.apk`（Android 8.0+） | **应用内一键更新**：自动提示新版，点击后后台下载并直接拉起系统覆盖安装 |
-| **Windows / 免安装版** | `Xianyin-Offline-3.1.0.zip`（解压后浏览器打开 `index.html`） | 自动提示最新 Release 版本 |
+| **iPhone / iPad (iOS / iPadOS)** | Safari 打开 [**https://lipume.github.io/violin_trainer/**](https://lipume.github.io/violin_trainer/) → 点「分享」→「添加到主屏幕」 | **自动热更新**：打开即登录/注册门户，进入后默认直达调音器；有新版 1 秒在线刷新 |
+| **macOS 电脑** | `Xianyin-macOS-Universal-3.2.0.dmg`（Apple Silicon & Intel 通用） | **应用内一键更新**：点右上角版本徽章自动下载、保留个人曲库并重启升级 |
+| **Android 手机** | `ViolinTrainer-3.2.0.apk`（Android 8.0+） | **应用内一键更新**：自动提示新版，点击后后台下载并直接拉起系统覆盖安装 |
+| **Windows / 免安装版** | `Xianyin-Offline-3.2.0.zip`（解压后浏览器打开 `index.html`） | 自动提示最新 Release 版本 |
 
 > **macOS 首次打开提示“无法验证开发者”**：在「应用程序」里右键点击 `弦音.app` → 选择「打开」，或在「系统设置 → 隐私与安全性」点「仍要打开」即可。
 
@@ -107,9 +107,9 @@
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/assets/showcase-sync.png" width="450" alt="简洁账号密码云同步登录弹窗" /><br />
-      <strong>电脑 ⇄ 手机极简云同步账户</strong><br />
-      <sub>仅需账号与密码登录 · 服务器地址收于高级折叠区 · 30 天免登录自动双向合并</sub>
+      <img src="docs/assets/showcase-sync.png" width="450" alt="三端统一首屏注册与登录门户页" /><br />
+      <strong>三端统一首屏注册 / 登录门户</strong><br />
+      <sub>深海声学仪表卡片 + 30 天免登录 · 支持随时切换离线模式 · 跨设备自动同步曲库与日历</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/showcase-calendar.png" width="450" alt="3.0 多彩月历练习日历" /><br />

@@ -28,11 +28,17 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Assemble clean public PWA bundle
+        env:
+          XIANYIN_SYNC_URL: ${{ vars.XIANYIN_SYNC_URL }}
         run: |
           mkdir -p _site/vendor _site/icons
           cp desktop/{index.html,style.css,version.js,version.json,manifest.webmanifest,sw.js,scan.js,score.js,scales.js,analysis.js,sync.js,updater.js,tuner_ui.js,scale_ui.js,editor.js,studio.js} _site/
           cp desktop/vendor/{pitchy.js,abcjs-basic-min.js,abcjs-LICENSE.md,abcjs_basic.LICENSE} _site/vendor/
           cp desktop/icons/*.png _site/icons/
+          if [ -n "$XIANYIN_SYNC_URL" ]; then
+            printf 'window.__DEFAULT_SYNC_URL = %s;\n' "$(python3 -c 'import json,os; print(json.dumps(os.environ["XIANYIN_SYNC_URL"]))')" > _site/sync_default.js
+            sed -i 's@<!-- pwa-sync-default -->@<script defer src="sync_default.js"></script>@' _site/index.html
+          fi
           touch _site/.nojekyll
 
       - name: Setup Pages

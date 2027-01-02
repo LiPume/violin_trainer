@@ -43,6 +43,16 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     private var availableUpdate: AppUpdater.ReleaseInfo? = null
     private var pendingUpdateInstall = false
     private var syncingCloud = false
+    private var authSkipped: Boolean
+        get() = prefs.getBoolean("auth_skipped", false)
+        set(v) { prefs.edit().putBoolean("auth_skipped", v).apply() }
+    private var authRegistering = false
+    private var authConnState = "checking" // "checking" | "online" | "offline"
+    private var authConnChecked = false
+    private var authBusy = false
+    private var authErrorText = ""
+    private var authAccountDraft = ""
+    private var authServerExpanded = false
     private var taskActive = false
     private var taskPct = 0
     private var taskStage = ""
@@ -152,10 +162,13 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     private fun saveInt(key: String, value: Int) { prefs.edit().putInt(key, value).apply() }
     private fun awake() { keepScreenOn = live || metro || recording || playing || scaleMode != 0 }
 
+    private fun shouldShowAuthGate(): Boolean =
+        !CloudSync.loadConfig(prefs, defaultSyncUrl).loggedIn && !authSkipped
+
     fun resume() {
         active = true
         if (requesting) return
-        if (page == 0 && !tunerPaused) {
+        if (!shouldShowAuthGate() && page == 0 && !tunerPaused) {
             if (input.hasPermission()) live = true
             else if (!askedInitialMic) {
                 askedInitialMic = true
@@ -428,6 +441,9 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                 .setPositiveButton("⟳ 立即双向同步") { _, _ -> triggerCloudSync(silent = false) }
                 .setNeutralButton("退出账号") { _, _ ->
                     CloudSync.logout(prefs)
+                    authSkipped = false
+                    authConnChecked = false
+                    stopSound()
                     show()
                     message("已退出云同步账号")
                 }
@@ -641,6 +657,241 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         put(bar)
     }
 
+    private fun probeAuthServerHealth(serverUrl: String) {
+        if (serverUrl.isBlank()) {
+            authConnState = "offline"
+            return
+        }
+        authConnState = "checking"
+        io.execute {
+            val ok = CloudSync.checkHealth(serverUrl)
+            post {
+                if (closed) return@post
+                authConnState = if (ok) "online" else "offline"
+                if (shouldShowAuthGate()) show()
+            }
+        }
+    }
+
+    /**
+     * Stock-Radar inspired full-screen Auth Gate shown on first launch when not signed in.
+     * Encourages registering/signing in for 30-day multi-device score & calendar cloud sync,
+     * while keeping an instant offline bypass so nobody is ever blocked.
+     */
+    private fun authGatePage() {
+        val cfg = CloudSync.loadConfig(prefs, defaultSyncUrl)
+        if (!authConnChecked) {
+            authConnChecked = true
+            probeAuthServerHealth(cfg.serverUrl)
+        }
+
+        // Top minimal brand bar
+        val topBar = host.stack(true).apply {
+            setBackgroundColor(White)
+            pad(16, 12)
+        }
+        topBar.put(host.label("𝄞", 18, Gold, true).apply {
+            background = host.panel(Navy, 10)
+            pad(9, 4)
+        }, w = 36, h = 36)
+        topBar.cell(host.label("弦音", 20, Navy, true).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, gap = 10)
+        topBar.put(host.label("v${AppUpdater.CURRENT_VERSION}", 12, Blue, true).apply {
+            background = host.panel(BlueSoft, 10, BlueBorder)
+            pad(8, 3)
+        }, w = 64)
+        put(topBar, w = maxWidth)
+
+        scroll = ScrollView(host).apply { isVerticalScrollBarEnabled = false }
+        body = host.stack().apply { pad(16, 14) }
+        scroll.addView(body)
+        put(scroll, 0, maxWidth, 1f)
+
+        val outerCard = host.stack().apply {
+            background = host.panel(White, 22, Stroke)
+            pad(0, 0)
+        }
+
+        // Upper deep-navy Stock-Radar style acoustic instrument banner
+        val hero = host.stack().apply {
+            background = host.panel(Navy, 20)
+            pad(20, 20)
+        }
+        hero.put(host.label("● 多端乐谱与练琴云同步", 12, Gold, true).apply { gravity = Gravity.START })
+        hero.put(host.label("弦音工作台", 28, White, true).apply { gravity = Gravity.START }, top = 8)
+        hero.put(
+            host.label("专业抗干扰小提琴调音、电子谱跟拍复盘，手机 · iPad · 电脑自动云同步您的曲库。", 13, Color.rgb(190, 213, 243))
+                .apply { gravity = Gravity.START },
+            top = 6
+        )
+        outerCard.put(hero)
+
+        // Lower crisp white login / register form
+        val form = host.stack().apply { pad(20, 20) }
+        form.put(host.label(if (authRegistering) "注册个人账号" else "弦音账号登录", 22, Navy, true).apply { gravity = Gravity.START })
+        form.put(
+            host.label(
+                if (authRegistering) "注册后自动缓存 30 天，方便保存您导入的所有乐谱并在多设备间互通。"
+                else "登录后自动缓存 30 天，刷新无需重输密码，自动同步曲库与练习日历。",
+                13, Muted
+            ).apply { gravity = Gravity.START },
+            top = 4
+        )
+
+        val seg = host.stack(true).apply {
+            background = host.panel(Color.rgb(233, 239, 247), 12)
+            pad(4, 4)
+        }
+        seg.cell(host.action("账号登录", if (!authRegistering) White else Color.TRANSPARENT, if (!authRegistering) Navy else Muted, 14, radius = 9) {
+            authRegistering = false; authErrorText = ""; show()
+        }, gap = 4, h = 40)
+        seg.cell(host.action("注册新账号", if (authRegistering) White else Color.TRANSPARENT, if (authRegistering) Navy else Muted, 14, radius = 9) {
+            authRegistering = true; authErrorText = ""; show()
+        }, gap = 4, h = 40)
+        form.put(seg, top = 14)
+
+        form.put(host.label("账号（手机号或用户名）", 13, Navy, true).apply { gravity = Gravity.START }, top = 14)
+        val accInput = EditText(host).apply {
+            hint = "请输入手机号或用户名"
+            setText(authAccountDraft.ifBlank { cfg.account })
+            isSingleLine = true
+            background = host.panel(White, 11, Stroke)
+            pad(12, 10)
+        }
+        form.put(accInput, top = 6)
+
+        form.put(host.label("登录密码", 13, Navy, true).apply { gravity = Gravity.START }, top = 12)
+        val pwdInput = EditText(host).apply {
+            hint = if (authRegistering) "请设置至少 4 位密码" else "请输入密码"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+            background = host.panel(White, 11, Stroke)
+            pad(12, 10)
+        }
+        form.put(pwdInput, top = 6)
+
+        var confirmInput: EditText? = null
+        if (authRegistering) {
+            form.put(host.label("确认密码", 13, Navy, true).apply { gravity = Gravity.START }, top = 12)
+            confirmInput = EditText(host).apply {
+                hint = "再次输入密码"
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                isSingleLine = true
+                background = host.panel(White, 11, Stroke)
+                pad(12, 10)
+            }
+            form.put(confirmInput, top = 6)
+        }
+
+        val urlInput = EditText(host).apply {
+            hint = "https://你的服务器/violin-api"
+            setText(cfg.serverUrl)
+            isSingleLine = true
+            background = host.panel(CardSoft, 11, Stroke)
+            pad(12, 9)
+            visibility = if (authServerExpanded) VISIBLE else GONE
+        }
+        form.put(host.label("⚙ 高级：自定义同步服务器", 12, Muted).apply {
+            gravity = Gravity.START
+            setOnClickListener {
+                authServerExpanded = !authServerExpanded
+                urlInput.visibility = if (authServerExpanded) VISIBLE else GONE
+            }
+        }, top = 10)
+        form.put(urlInput, top = 6)
+
+        if (authErrorText.isNotBlank()) {
+            form.put(host.label(authErrorText, 13, Red).apply {
+                gravity = Gravity.START
+                background = host.panel(RedSoft, 10)
+                pad(12, 8)
+            }, top = 10)
+        }
+
+        form.put(
+            host.action(
+                if (authBusy) "请稍候…" else if (authRegistering) "完成注册并进入  ›" else "登录弦音工作台  ›",
+                Navy, White, 16, radius = 13
+            ) {
+                if (authBusy) return@action
+                val acc = accInput.text.toString().trim()
+                val pwd = pwdInput.text.toString()
+                val sUrl = urlInput.text.toString().trim().ifBlank { cfg.serverUrl }
+                authAccountDraft = acc
+                if (acc.isEmpty()) { authErrorText = "请输入账号（手机号或用户名）"; show(); return@action }
+                if (authRegistering) {
+                    if (pwd.length < 4) { authErrorText = "密码至少 4 位"; show(); return@action }
+                    if (pwd != (confirmInput?.text?.toString() ?: "")) { authErrorText = "两次输入的密码不一致"; show(); return@action }
+                } else if (pwd.isEmpty()) {
+                    authErrorText = "请输入密码"; show(); return@action
+                }
+                if (sUrl.isEmpty()) {
+                    authServerExpanded = true
+                    authErrorText = "请先填写同步服务器地址，或点下方「暂不登录，离线使用」"
+                    show(); return@action
+                }
+                authBusy = true; authErrorText = ""; show()
+                io.execute {
+                    val res = runCatching { CloudSync.login(prefs, sUrl, acc, pwd, authRegistering) }
+                    post {
+                        authBusy = false
+                        if (closed) return@post
+                        if (res.isSuccess) {
+                            authSkipped = false
+                            page = 0
+                            if (input.hasPermission()) live = true
+                            show()
+                            message("登录成功，正在双向同步曲库与日历…")
+                            triggerCloudSync(silent = false)
+                        } else {
+                            authErrorText = res.exceptionOrNull()?.message ?: "连接失败，请检查账号密码或云同步服务"
+                            show()
+                        }
+                    }
+                }
+            },
+            h = 50,
+            top = 14
+        )
+
+        val linksRow = host.stack(true)
+        linksRow.cell(host.label(if (authRegistering) "已有账号？直接登录" else "新用户？注册个人账号", 13, Muted, true).apply {
+            pad(4, 10)
+            setOnClickListener { authRegistering = !authRegistering; authErrorText = ""; show() }
+        })
+        linksRow.cell(host.label("暂不登录，离线使用 →", 13, Blue, true).apply {
+            pad(4, 10)
+            setOnClickListener {
+                authSkipped = true
+                page = 0
+                if (input.hasPermission()) live = true
+                else if (!askedInitialMic) { askedInitialMic = true; requireMic { live = true; show() } }
+                show()
+                message("已进入离线模式，随时可点顶栏登录云同步")
+            }
+        })
+        form.put(linksRow, top = 8)
+
+        val connColor = when (authConnState) {
+            "online" -> Green
+            "offline" -> Amber
+            else -> Muted
+        }
+        val connTxt = when {
+            cfg.serverUrl.isBlank() -> "● 离线模式就绪（点上方高级项可配云同步）"
+            authConnState == "online" -> "● 云同步后端已连接"
+            authConnState == "offline" -> "● 云同步后端暂未连接（点此重试）"
+            else -> "● 正在连接云同步服务…"
+        }
+        form.put(host.label(connTxt, 12, connColor, true).apply {
+            gravity = Gravity.START
+            setOnClickListener { probeAuthServerHealth(urlInput.text.toString().trim().ifBlank { cfg.serverUrl }) }
+        }, top = 12)
+
+        outerCard.put(form)
+        body.put(outerCard)
+        awake()
+    }
+
     private fun show() {
         if (!active || closed) return
         token++
@@ -651,6 +902,11 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         pauseBtn = null
         discardBtn = null
         livePitchBadge = null
+
+        if (shouldShowAuthGate()) {
+            authGatePage()
+            return
+        }
 
         val head = host.stack(true).apply { pad(14, 8) }
         val pageTitle = when (page) {

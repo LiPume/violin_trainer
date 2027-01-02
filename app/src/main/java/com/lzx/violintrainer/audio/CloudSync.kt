@@ -131,6 +131,15 @@ object CloudSync {
         return obj
     }
 
+    fun checkHealth(baseUrl: String): Boolean {
+        val clean = baseUrl.trim().trimEnd('/')
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) return false
+        return runCatching {
+            val res = apiCall(clean, "/health", "GET", "", null)
+            res.optBoolean("ok", true)
+        }.getOrDefault(false)
+    }
+
     fun login(
         prefs: SharedPreferences,
         serverUrl: String,
