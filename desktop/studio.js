@@ -978,10 +978,18 @@ window.saveRefAudio = (pageId, dataUrl) => takeStore("ref:" + pageId, dataUrl);
       const buf4096 = new Float32Array(4096);
       const buf2048 = new Float32Array(2048);
 
-      rec = new MediaRecorder(stream);
+      // Pick an audio MIME supported across macOS/Chrome AND iOS/iPadOS Safari (Safari needs audio/mp4!)
+      let recOpts = undefined;
+      if (typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function") {
+        const pref = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/aac"];
+        const hit = pref.find((t) => MediaRecorder.isTypeSupported(t));
+        if (hit) recOpts = { mimeType: hit };
+      }
+      rec = recOpts ? new MediaRecorder(stream, recOpts) : new MediaRecorder(stream);
       rec.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
       rec.onstop = () => {
-        const blob = new Blob(recChunks, { type: recChunks[0]?.type || "audio/webm" });
+        const blobType = recChunks[0]?.type || rec?.mimeType || "audio/mp4";
+        const blob = new Blob(recChunks, { type: blobType });
         stream?.getTracks().forEach((t) => t.stop());
         stream = null;
         analyser = null;

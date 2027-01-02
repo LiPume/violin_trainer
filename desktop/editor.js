@@ -185,10 +185,10 @@ function switchView(name) {
   }
 
   activeView = name;
-  document.querySelectorAll(".seg-tab").forEach((tab) => {
+  document.querySelectorAll(".seg-tab, .mtab").forEach((tab) => {
     const on = tab.dataset.view === (name === "sheet" ? "library" : name);
     tab.classList.toggle("active", on);
-    tab.setAttribute("aria-selected", on ? "true" : "false");
+    if (tab.hasAttribute("aria-selected")) tab.setAttribute("aria-selected", on ? "true" : "false");
   });
   document.querySelectorAll(".view").forEach((v) => {
     v.classList.toggle("active", v.id === "view-" + name);
@@ -202,7 +202,7 @@ function switchView(name) {
 }
 window.switchView = switchView;
 
-document.querySelectorAll(".seg-tab").forEach((tab) => {
+document.querySelectorAll(".seg-tab, .mtab").forEach((tab) => {
   tab.onclick = () => switchView(tab.dataset.view);
 });
 $("brandHome").onclick = () => switchView("library");
@@ -1077,6 +1077,20 @@ function updateOmrBadge() {
         "基础扫谱不调用 AI 模型，速度更快但对复杂排版/PDF 支持有限；勾选右上开关即可随时恢复高精度 AI 引擎。";
     }
   } else {
+    const isMobileWeb = !window.webkit?.messageHandlers?.omrCheck &&
+      (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent || "") ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+    if (isMobileWeb) {
+      if ($("useAiOmr")) $("useAiOmr").hidden = true;
+      if (badge) { badge.textContent = "移动全屏版"; badge.classList.add("ready"); }
+      if (title) title.textContent = "iPhone / iPad 移动练琴工作台已就绪";
+      if (dot) dot.classList.remove("warn");
+      if (hint) {
+        hint.textContent =
+          "完整支持抗干扰调音、音阶发声陪练、电子谱跟拍与录音复盘；登录同一云账号即可自动同步电脑端高精度识谱与练习日历。";
+      }
+      return;
+    }
     if (badge) { badge.textContent = "基础离线模式"; badge.classList.remove("ready"); }
     if (title) title.textContent = "当前处于本机基础离线模式（仅基础扫图）";
     if (dot) dot.classList.add("warn");

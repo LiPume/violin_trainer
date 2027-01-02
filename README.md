@@ -1,12 +1,14 @@
-<h1 align="center">𝄞 弦音 · Violin Trainer 3.0</h1>
+<h1 align="center">𝄞 弦音 · Violin Trainer 3.1</h1>
 
 <p align="center">
-  <strong>面向独奏练习与乐团排练的小提琴双端工作台（macOS + Android + 自托管多端云同步）</strong><br />
-  排练抗干扰大字变绿调音盘 · 扫图/PDF/抖音B站双模转谱 · 逐行原谱原地改谱 · 按拍领跑与录音纠错复盘 · 音阶发声陪练 · 电脑 ⇄ 手机云同步
+  <strong>面向独奏练习与乐团排练的小提琴全平台工作台（macOS + iPhone / iPad + Android + 自托管云同步）</strong><br />
+  iPhone/iPad 全屏免装 PWA · 全端应用内一键更新 · 排练抗干扰 G–E 全弦调音 · 扫图/PDF/抖音B站转谱 · 逐行原谱改谱 · 录音复盘纠错
 </p>
 
 <p align="center">
-  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><strong>下载 v3.0.0 安装包</strong></a>
+  <a href="https://lipume.github.io/violin_trainer/"><strong>📱 iPhone / iPad 直接打开</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><strong>下载 v3.1.0 安装包</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="docs/QUICKSTART.md"><strong>3 分钟快速上手指南</strong></a>
   &nbsp;&middot;&nbsp;
@@ -15,16 +17,14 @@
   <a href="#核心能力与实测数据">实测数据</a>
   &nbsp;&middot;&nbsp;
   <a href="#自托管多端云同步">多端云同步</a>
-  &nbsp;&middot;&nbsp;
-  <a href="#开发者构建与验证">构建验证</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><img src="https://img.shields.io/badge/Release-v3.0.0-2563eb?style=flat-square" alt="Release v3.0.0" /></a>
+  <a href="https://github.com/LiPume/violin_trainer/releases/latest"><img src="https://img.shields.io/badge/Release-v3.1.0-2563eb?style=flat-square" alt="Release v3.1.0" /></a>
+  <a href="https://lipume.github.io/violin_trainer/"><img src="https://img.shields.io/badge/iPhone%20%2F%20iPad-PWA%20全屏免装-7c3aed?style=flat-square" alt="iOS iPadOS PWA" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20APK-059669?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/macOS-13%2B%20Universal%20DMG-102a4c?style=flat-square" alt="macOS Universal" />
-  <img src="https://img.shields.io/badge/Tuner-G3%20to%20E7%20Anti--Noise-7c3aed?style=flat-square" alt="Anti-Noise Tuner" />
-  <img src="https://img.shields.io/badge/OMR-homr%2096%25--100%25-d97706?style=flat-square" alt="OMR homr" />
+  <img src="https://img.shields.io/badge/Update-全端应用内一键更新-d97706?style=flat-square" alt="In-App Auto Update" />
 </p>
 
 <br />
@@ -39,15 +39,16 @@
 
 > 完整图文教程与常见问题排查见 [**《弦音 3.0 快速上手手册》**](docs/QUICKSTART.md)。
 
-### 1. 下载对应设备的安装包
+### 1. 下载对应设备或直接打开 iPhone / iPad 版
 
-前往 [**GitHub Releases 最新版 (v3.0.0)**](https://github.com/LiPume/violin_trainer/releases/latest) 直接下载，**无需编程环境，开箱即用**：
+前往 [**GitHub Releases 最新版 (v3.1.0)**](https://github.com/LiPume/violin_trainer/releases/latest) 下载，或直接用苹果设备 Safari 打开在线全屏版，**后续新版本均支持在应用内直接一键更新，无需再手动重装**：
 
-| 平台 | 安装包 | 说明 |
+| 平台 | 获取方式 | 更新方式 |
 | --- | --- | --- |
-| **macOS 电脑** | `Xianyin-macOS-Universal-3.0.0.dmg` | 支持 Apple Silicon 与 Intel（macOS 13+）；拖入「应用程序」即用，内置高精度 AI 识谱、链接转谱与原生云同步 |
-| **Android 手机** | `ViolinTrainer-3.0.0.apk` | Android 8.0+ 直接安装；含调音、节拍、音阶、扫谱/跟谱与月历 5 大标签及云同步 |
-| **Windows / 免安装版** | `Xianyin-Offline-3.0.0.zip` | 解压后用 Chrome / Edge 打开 `index.html`，所有数据默认保存本机 |
+| **iPhone / iPad (iOS / iPadOS)** | Safari 打开 [**https://lipume.github.io/violin_trainer/**](https://lipume.github.io/violin_trainer/) → 点「分享」→「添加到主屏幕」 | **自动热更新**：每次打开自动检测新版，点一下 1 秒在线刷新，免 7 天签名过期 |
+| **macOS 电脑** | `Xianyin-macOS-Universal-3.1.0.dmg`（Apple Silicon & Intel 通用） | **应用内一键更新**：点右上角版本徽章自动下载、保留个人曲库并重启升级 |
+| **Android 手机** | `ViolinTrainer-3.1.0.apk`（Android 8.0+） | **应用内一键更新**：自动提示新版，点击后后台下载并直接拉起系统覆盖安装 |
+| **Windows / 免安装版** | `Xianyin-Offline-3.1.0.zip`（解压后浏览器打开 `index.html`） | 自动提示最新 Release 版本 |
 
 > **macOS 首次打开提示“无法验证开发者”**：在「应用程序」里右键点击 `弦音.app` → 选择「打开」，或在「系统设置 → 隐私与安全性」点「仍要打开」即可。
 
@@ -114,6 +115,18 @@
       <img src="docs/assets/showcase-calendar.png" width="450" alt="3.0 多彩月历练习日历" /><br />
       <strong>多彩月历打卡与跨端复盘笔记</strong><br />
       <sub>月度天数 / 时长 / 均分统计 · 每日练习流水卡片 · 复盘心得与 JSON 导出</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/showcase-ipad.png" width="450" alt="iPad 横屏大号电子谱架自适应视图" /><br />
+      <strong>iPad 横竖屏电子谱架 &amp; iPhone 全屏 PWA</strong><br />
+      <sub>Safari「添加到主屏幕」即原生全屏图标 · 免开发者年费与 7 天续签 · 自动在线热更新</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/showcase-update.png" width="450" alt="应用内一键检查并自动更新重启弹窗" /><br />
+      <strong>全平台应用内一键更新</strong><br />
+      <sub>macOS 原生下载校验并自动迁移曲库重启 · Android 应用内下载覆盖 · iOS 1 秒在线热刷新</sub>
     </td>
   </tr>
 </table>

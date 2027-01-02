@@ -1,0 +1,26 @@
+{
+  "name": "弦音 · 小提琴智能练琴工作台",
+  "short_name": "弦音",
+  "description": "面向独奏练习与乐团排练的小提琴调音、排练抗干扰、音阶陪练、电子谱跟拍与练习日历工作台",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#eef2f7",
+  "theme_color": "#102a4c",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

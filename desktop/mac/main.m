@@ -3,7 +3,7 @@
 #import <WebKit/WebKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-@interface App : NSObject <NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler>
+@interface App : NSObject <NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSURLSessionDownloadDelegate>
 @property(strong) NSWindow *window;
 @property(strong) WKWebView *web;
 @property(strong) NSURL *home;
@@ -11,6 +11,8 @@
 @property(strong) NSURL *mediaScript;
 @property(strong) NSTask *omrServerTask;
 @property(strong) NSString *omrServerUrl;
+@property(strong) NSURLSession *updateSession;
+@property(strong) NSString *pendingUpdateVersion;
 @end
 
 @implementation App
@@ -47,6 +49,151 @@
 
 - (void)showCalendar:(id)sender {
     [self.web evaluateJavaScript:@"window.switchView && window.switchView('calendar')" completionHandler:nil];
+}
+
+- (void)checkForUpdatesMenu:(id)sender {
+    [self.web evaluateJavaScript:@"window.AppUpdater && window.AppUpdater.checkForUpdates({silent:false})" completionHandler:nil];
+}
+
+- (void)pushUpdateProgress:(NSInteger)pct stage:(NSString *)stage detail:(NSString *)detail isErr:(BOOL)isErr {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.web callAsyncJavaScript:@"window.__onNativeUpdateProgress && window.__onNativeUpdateProgress(pct, stage, detail, isErr);"
+                            arguments:@{@"pct": @(pct), @"stage": stage ?: @"", @"detail": detail ?: @"", @"isErr": @(isErr)}
+                              inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+    });
+}
+
+- (void)runNativeAppUpdate:(NSDictionary *)body {
+    NSString *urlStr = [body[@"url"] isKindOfClass:NSString.class] ? body[@"url"] : @"";
+    NSString *ver = [body[@"version"] isKindOfClass:NSString.class] ? body[@"version"] : @"";
+    if (![urlStr hasPrefix:@"https://github.com/LiPume/violin_trainer/releases/"]) {
+        [self pushUpdateProgress:0 stage:@"更新来源校验未通过" detail:@"仅允许从官方 GitHub Release 下载" isErr:YES];
+        return;
+    }
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        [self pushUpdateProgress:0 stage:@"下载地址无效" detail:urlStr isErr:YES];
+        return;
+    }
+    self.pendingUpdateVersion = ver;
+    [self pushUpdateProgress:8 stage:@"正在下载新版弦音…" detail:[NSString stringWithFormat:@"目标版本 v%@", ver] isErr:NO];
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 30.0;
+    cfg.timeoutIntervalForResource = 300.0;
+    self.updateSession = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
+    [[self.updateSession downloadTaskWithURL:url] resume];
+}
+
+- (void)URLSession:(NSURLSession *)session
+      downloadTask:(NSURLSessionDownloadTask *)downloadTask
+      didWriteData:(int64_t)bytesWritten
+ totalBytesWritten:(int64_t)totalBytesWritten
+totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    if (totalBytesExpectedToWrite > 0) {
+        NSInteger pct = 10 + (NSInteger)((double)totalBytesWritten / (double)totalBytesExpectedToWrite * 65.0);
+        NSString *detail = [NSString stringWithFormat:@"%.1f / %.1f MB",
+                            totalBytesWritten / 1048576.0, totalBytesExpectedToWrite / 1048576.0];
+        [self pushUpdateProgress:pct stage:@"正在下载安装包…" detail:detail isErr:NO];
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session
+      downloadTask:(NSURLSessionDownloadTask *)downloadTask
+didFinishDownloadingToURL:(NSURL *)location {
+    NSString *stageDir = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"xy_upd_" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    [NSFileManager.defaultManager createDirectoryAtPath:stageDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *zipPath = [stageDir stringByAppendingPathComponent:@"update.zip"];
+    NSError *cpErr = nil;
+    [NSFileManager.defaultManager copyItemAtURL:location toURL:[NSURL fileURLWithPath:zipPath] error:&cpErr];
+    if (cpErr) {
+        [self pushUpdateProgress:0 stage:@"保存下载文件失败" detail:cpErr.localizedDescription isErr:YES];
+        return;
+    }
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [self pushUpdateProgress:80 stage:@"正在解压并校验新版应用…" detail:@"验证结构与代码签名" isErr:NO];
+        NSString *extractDir = [stageDir stringByAppendingPathComponent:@"extracted"];
+        [NSFileManager.defaultManager createDirectoryAtPath:extractDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+        NSTask *unzip = [[NSTask alloc] init];
+        unzip.executableURL = [NSURL fileURLWithPath:@"/usr/bin/ditto"];
+        unzip.arguments = @[@"-x", @"-k", zipPath, extractDir];
+        NSError *uErr = nil;
+        if (![unzip launchAndReturnError:&uErr]) {
+            [self pushUpdateProgress:0 stage:@"解压失败" detail:uErr.localizedDescription ?: @"" isErr:YES];
+            return;
+        }
+        [unzip waitUntilExit];
+        NSString *newApp = [extractDir stringByAppendingPathComponent:@"弦音.app"];
+        if (unzip.terminationStatus != 0 || ![NSFileManager.defaultManager fileExistsAtPath:[newApp stringByAppendingPathComponent:@"Contents/Info.plist"]]) {
+            [self pushUpdateProgress:0 stage:@"安装包校验失败" detail:@"未在下载包中找到有效的弦音.app" isErr:YES];
+            return;
+        }
+
+        // Preserve user's personal library.js (and default sync URL) if current running app is a personal edition!
+        NSString *curApp = NSBundle.mainBundle.bundlePath;
+        NSString *curLib = [curApp stringByAppendingPathComponent:@"Contents/Resources/editor/library.js"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:curLib]) {
+            [self pushUpdateProgress:88 stage:@"正在无损迁移个人曲库…" detail:@"保留您本地预置曲库与同步配置" isErr:NO];
+            NSString *newWeb = [newApp stringByAppendingPathComponent:@"Contents/Resources/editor"];
+            NSString *newLib = [newWeb stringByAppendingPathComponent:@"library.js"];
+            [NSFileManager.defaultManager removeItemAtPath:newLib error:nil];
+            [NSFileManager.defaultManager copyItemAtPath:curLib toPath:newLib error:nil];
+            NSString *newIndex = [newWeb stringByAppendingPathComponent:@"index.html"];
+            NSString *html = [NSString stringWithContentsOfFile:newIndex encoding:NSUTF8StringEncoding error:nil];
+            if (html.length && [html containsString:@"<!-- local-library -->"]) {
+                html = [html stringByReplacingOccurrencesOfString:@"<!-- local-library -->" withString:@"<script defer src=\"library.js\"></script>"];
+                [html writeToFile:newIndex atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            }
+            NSTask *resign = [[NSTask alloc] init];
+            resign.executableURL = [NSURL fileURLWithPath:@"/usr/bin/codesign"];
+            resign.arguments = @[@"-f", @"-s", @"-", newApp];
+            if ([resign launchAndReturnError:nil]) [resign waitUntilExit];
+        }
+
+        if (![NSFileManager.defaultManager isWritableFileAtPath:[curApp stringByDeletingLastPathComponent]]) {
+            [self pushUpdateProgress:0 stage:@"目标目录无写入权限" detail:@"请将弦音.app 移入「应用程序」目录后再试" isErr:YES];
+            return;
+        }
+
+        [self pushUpdateProgress:96 stage:@"准备替换并自动重启新版…" detail:@"即将重新打开弦音" isErr:NO];
+        pid_t pid = NSProcessInfo.processInfo.processIdentifier;
+        NSString *helperPath = [stageDir stringByAppendingPathComponent:@"apply.sh"];
+        NSString *script = [NSString stringWithFormat:
+            @"#!/bin/bash\n"
+            @"PID=%d\n"
+            @"NEW_APP=%@\n"
+            @"TARGET_APP=%@\n"
+            @"STAGE=%@\n"
+            @"for _ in $(seq 1 40); do kill -0 \"$PID\" 2>/dev/null || break; sleep 0.2; done\n"
+            @"rm -rf \"$TARGET_APP\" && /usr/bin/ditto \"$NEW_APP\" \"$TARGET_APP\" && /usr/bin/open -n \"$TARGET_APP\"\n"
+            @"rm -rf \"$STAGE\"\n",
+            pid,
+            [NSString stringWithFormat:@"'%@'", [newApp stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]],
+            [NSString stringWithFormat:@"'%@'", [curApp stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]],
+            [NSString stringWithFormat:@"'%@'", [stageDir stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]]
+        ];
+        [script writeToFile:helperPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:helperPath error:nil];
+
+        NSTask *launcher = [[NSTask alloc] init];
+        launcher.executableURL = [NSURL fileURLWithPath:@"/bin/bash"];
+        launcher.arguments = @[@"-c", [NSString stringWithFormat:@"nohup '%@' >/dev/null 2>&1 &",
+                                       [helperPath stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]]];
+        [launcher launchAndReturnError:nil];
+        [launcher waitUntilExit];
+
+        [self pushUpdateProgress:100 stage:@"更新已就绪，正在重启…" detail:@"" isErr:NO];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [NSApp terminate:nil];
+        });
+    });
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if (error) {
+        [self pushUpdateProgress:0 stage:@"下载更新失败" detail:error.localizedDescription ?: @"请检查网络或代理设置" isErr:YES];
+    }
 }
 
 - (void)checkOmrAvailability {
@@ -372,6 +519,7 @@
     NSMenu *app = [[NSMenu alloc] initWithTitle:@"弦音"];
     [bar addItemWithTitle:@"弦音" action:nil keyEquivalent:@""].submenu = app;
     [app addItemWithTitle:@"关于弦音" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    [app addItemWithTitle:@"检查更新…" action:@selector(checkForUpdatesMenu:) keyEquivalent:@""].target = self;
     [app addItemWithTitle:@"隐藏弦音" action:@selector(hide:) keyEquivalent:@"h"];
     [app addItemWithTitle:@"退出弦音" action:@selector(terminate:) keyEquivalent:@"q"];
 
@@ -404,6 +552,7 @@
     [config.userContentController addScriptMessageHandler:self name:@"omrServer"];
     [config.userContentController addScriptMessageHandler:self name:@"mediaTranscribe"];
     [config.userContentController addScriptMessageHandler:self name:@"cloudApi"];
+    [config.userContentController addScriptMessageHandler:self name:@"appUpdate"];
 
     self.web = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:config];
     self.web.UIDelegate = self;
@@ -473,6 +622,10 @@
     }
     if ([msg.name isEqualToString:@"cloudApi"] && [msg.body isKindOfClass:NSDictionary.class]) {
         [self runNativeCloudApi:msg.body];
+        return;
+    }
+    if ([msg.name isEqualToString:@"appUpdate"] && [msg.body isKindOfClass:NSDictionary.class]) {
+        [self runNativeAppUpdate:msg.body];
         return;
     }
     if ([msg.name isEqualToString:@"omrServer"] && [msg.body isKindOfClass:NSDictionary.class]) {

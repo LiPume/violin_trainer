@@ -1,18 +1,23 @@
-# 𝄞 弦音 3.0 快速上手手册
+# 𝄞 弦音 3.1 快速上手手册
 
-这份指南按真实练琴动线编写，3 分钟帮您把 **macOS 电脑版** 和 **Android 手机版** 全部顺手用起来。
+这份指南按真实练琴动线编写，3 分钟帮您把 **macOS 电脑版**、**iPhone / iPad 全屏版** 和 **Android 手机版** 全部顺手用起来。
 
 ---
 
-## 1. 安装与首次打开
+## 1. 安装、打开与后续一键更新
 
-前往 [**GitHub Releases 最新版 (v3.0.0)**](https://github.com/LiPume/violin_trainer/releases/latest) 下载对应文件：
-
-- **macOS 电脑**：双击 `Xianyin-macOS-Universal-3.0.0.dmg`，把 **「弦音.app」** 拖进「应用程序」文件夹。
+- **iPhone / iPad（推荐，永不过期、永远自动更新）**：
+  1. 用系统自带 **Safari** 打开：[**https://lipume.github.io/violin_trainer/**](https://lipume.github.io/violin_trainer/)；
+  2. 点 Safari 底部（iPad 在右上角）的 **「分享」按钮** → 选择 **「添加到主屏幕」** → 点右上角「添加」；
+  3. 桌面立刻出现与原生 App 一样的 **`𝄞 弦音`** 图标，点开全屏运行（iPhone 自动切换底部 4 格导航栏，iPad 横竖屏自动展开为大号电子谱架）；
+  4. **以后升级**：每次我们发布新版本，打开自动后台更新，点右上角 **`⬆ 点此升级`** 1 秒刷新，曲谱与日历完整保留。
+- **macOS 电脑**：前往 [**GitHub Releases 最新版 (v3.1.0)**](https://github.com/LiPume/violin_trainer/releases/latest) 下载 `Xianyin-macOS-Universal-3.1.0.dmg`，把 **「弦音.app」** 拖进「应用程序」。
   - *首次打开如提示“无法验证开发者”*：右键点击「弦音.app」→ 点「打开」，或在「系统设置 → 隐私与安全性」点击「仍要打开」。
-  - *想用高精度 AI 识谱与抖音/B站链接转谱*：电脑安装一次 [`uv`](https://docs.astral.sh/uv/)（终端运行 `brew install uv`）即可，打开弦音后左上角绿灯自动亮起 **「电脑高精度 AI 识谱 & 链接扒谱引擎已就绪」**（首次识别会自动下载约 70 MB 轻量本地模型，之后每页仅需 6–7 秒）。
-- **Android 手机**：把 `ViolinTrainer-3.0.0.apk` 传到手机直接点击安装（允许“安装未知来源应用”），打开后授予麦克风权限即可调音与录音。
-- **Windows / 免安装浏览器版**：完整解压 `Xianyin-Offline-3.0.0.zip`，用 Chrome 或 Edge 打开 `index.html`；如需开启高精度 AI 识谱与链接扒谱，在终端运行 `python3 desktop/omr_bridge.py --serve`。
+  - *以后升级无需重下 DMG*：发新版时右上角版本胶囊会自动变亮金 **`⬆ 更新 vX.Y.Z`**（也可点菜单栏 `弦音 → 检查更新…`），点 **「立即一键更新并重启」** 自动下载替换并无损保留个人曲库！
+  - *启用高精度 AI 识谱与链接转谱*：电脑安装一次 [`uv`](https://docs.astral.sh/uv/)（终端运行 `brew install uv`）即可。
+- **Android 手机**：下载 `ViolinTrainer-3.1.0.apk` 直接安装。
+  - *以后升级无需手动传包*：发新版时练琴页顶部会亮起暖金提示条（也可在 `A4 → 更多设置 → 🔄 检查应用更新` 手动触发），点 **「立即下载更新」** 自动拉起系统覆盖安装，曲谱与打卡记录 100% 保留。
+- **Windows / 免安装浏览器版**：解压 `Xianyin-Offline-3.1.0.zip`，用 Chrome / Edge 打开 `index.html`。
 
 ---
 

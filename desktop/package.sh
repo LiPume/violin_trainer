@@ -3,7 +3,7 @@
 # Never bundles personal copyrighted scores from desktop/work/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=3.0.0
+version=3.1.0
 out="$PWD/build/desktop"
 mkdir -p "$out"
 d=$(mktemp -d)
@@ -15,7 +15,8 @@ bin="$app/Contents/MacOS"
 mkdir -p "$web/vendor" "$res" "$bin"
 chmod 755 "$app"
 
-cp desktop/{analysis.js,studio.js,editor.js,tuner_ui.js,scales.js,scale_ui.js,sync.js,index.html,score.js,scan.js,style.css,omr_bridge.py,media_transcribe.py} "$web/"
+cp desktop/{analysis.js,studio.js,editor.js,tuner_ui.js,scales.js,scale_ui.js,sync.js,updater.js,version.js,version.json,manifest.webmanifest,sw.js,index.html,score.js,scan.js,style.css,omr_bridge.py,media_transcribe.py} "$web/"
+cp -R desktop/icons "$web/icons"
 cp desktop/vendor/{pitchy.js,abcjs-basic-min.js,abcjs-LICENSE.md,abcjs_basic.LICENSE} "$web/vendor/"
 cp -R "$web" "$res/editor"
 cp desktop/omr_bridge.py "$res/omr_bridge.py"

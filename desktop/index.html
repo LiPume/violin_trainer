@@ -2,11 +2,18 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://* http://*; object-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="弦音">
+<meta name="theme-color" content="#102a4c">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; worker-src 'self'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://* http://*; object-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'">
 <title>弦音 · 小提琴智能练琴工作台</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23102a4c'/%3E%3Ctext x='32' y='46' font-size='40' text-anchor='middle' fill='%23f5cc68' font-family='Georgia,serif'%3E%F0%9D%84%9E%3C/text%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
+<script defer src="version.js"></script>
 <script defer src="vendor/abcjs-basic-min.js"></script>
 <script defer src="scan.js"></script>
 <script defer src="score.js"></script>
@@ -15,6 +22,7 @@
 <script defer src="analysis.js"></script>
 <!-- local-library -->
 <script defer src="sync.js"></script>
+<script defer src="updater.js"></script>
 <script defer src="tuner_ui.js"></script>
 <script defer src="scale_ui.js"></script>
 <script defer src="editor.js"></script>
@@ -22,13 +30,13 @@
 </head>
 <body>
 <div class="app-frame">
-  <!-- 顶部通栏导航（Stock-Radar 风格紧凑精致导航 + 云同步账户状态胶囊） -->
+  <!-- 顶部通栏导航（Stock-Radar 风格紧凑精致导航 + 云同步账户状态胶囊 + 一键更新） -->
   <header class="topbar">
     <div class="brand" id="brandHome" title="回到我的曲库工作台">
       <div class="brand-mark">𝄞</div>
       <div class="brand-text">
         <strong>弦音</strong>
-        <span>3.0</span>
+        <span>3.1</span>
       </div>
     </div>
 
@@ -40,18 +48,27 @@
     </nav>
 
     <div class="topbar-right">
-      <label class="inline-pill" title="标准音 A4 频率">
+      <label class="inline-pill a4-pill" title="标准音 A4 频率">
         <span>A4</span>
         <input type="number" id="globalA4" value="442" min="400" max="480">
         <span>Hz</span>
       </label>
       <button class="sync-nav-btn" id="syncNavBtn" title="登录账号，实现电脑与手机曲库和练习日历自动互通">
         <span class="sdot" id="syncNavDot"></span>
-        <span id="syncNavLabel">☁️ 登录云同步</span>
+        <span id="syncNavLabel">登录云同步</span>
       </button>
-      <button class="btn sm ghost" id="lanBridgeBtn" title="开启局域网连接，让同一 Wi-Fi 下的手机使用电脑端高精度识谱和链接扒谱">📡 手机连接</button>
+      <button class="update-nav-btn" id="updateNavBtn" title="检查应用更新">
+        <span id="updateNavLabel">v3.1.0</span>
+      </button>
+      <button class="btn sm ghost lan-nav-btn" id="lanBridgeBtn" title="开启局域网连接，让同一 Wi-Fi 下的手机使用电脑端高精度识谱和链接扒谱">📡 手机连接</button>
     </div>
   </header>
+
+  <!-- iOS Safari 添加到主屏幕全屏引导条（仅在 iPhone/iPad 浏览器内出现，添加到桌面后自动隐藏） -->
+  <div id="iosInstallBar" class="ios-install-bar" hidden>
+    <span>📲 <strong>添加到主屏幕</strong>：点 Safari 底部「分享」→「添加到主屏幕」，即可像原生 App 一样全屏练琴，并永远自动更新。</span>
+    <button type="button" id="iosBannerClose" aria-label="关闭提示">✕</button>
+  </div>
 
   <!-- 全局实时任务进度条（彻底杜绝解析石沉大海！切页也不丢进度） -->
   <div id="globalTaskBar" class="global-task-bar" hidden>
@@ -761,6 +778,47 @@
     <button class="btn primary" id="lanToggleBtn">启动局域网服务</button>
   </div>
 </dialog>
+
+<!-- 应用内一键更新弹窗（macOS 原生替换重启 / iOS PWA 秒级热更新） -->
+<dialog id="updateModal" class="modal modal-sync">
+  <div class="sync-hero">
+    <div class="sync-hero-top">
+      <span class="radar-gold-dot"></span>
+      <span>弦音版本更新 · 数据与曲库完整保留</span>
+    </div>
+    <h2 id="updTitle">✨ 发现新版本</h2>
+    <p id="updSub">正在准备更新详情…</p>
+  </div>
+  <div class="sync-body">
+    <div class="upd-ver-row">
+      <div class="upd-ver-box"><span>当前版本</span><strong id="updCurVer">v3.1.0</strong></div>
+      <span class="upd-arrow">→</span>
+      <div class="upd-ver-box hi"><span>最新版本</span><strong id="updNewVer">v3.1.0</strong></div>
+    </div>
+    <pre id="updNotes" class="upd-notes" hidden></pre>
+    <div id="updProgressBox" class="media-progress-box" hidden>
+      <div class="mpb-row">
+        <strong id="updStage">正在下载更新…</strong>
+        <span id="updPct">0%</span>
+      </div>
+      <div class="mpb-track"><div id="updFill" class="mpb-fill" style="width: 6%"></div></div>
+      <div id="updDetail" class="mpb-detail"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn ghost" id="updCloseBtn">稍后再说</button>
+      <button type="button" class="btn" id="updCheckAgainBtn">重新检查</button>
+      <button type="button" class="btn primary" id="updActionBtn" hidden>⬇ 立即一键更新</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- iPhone / 窄屏底部原生感 4 格导航栏（桌面端自动隐藏） -->
+<nav id="mobileTabBar" class="mobile-tab-bar" aria-label="移动端主导航">
+  <button class="mtab active" data-view="library"><span>📁</span><small>曲库</small></button>
+  <button class="mtab" data-view="scales"><span>🪜</span><small>音阶</small></button>
+  <button class="mtab" data-view="tuner"><span>🎯</span><small>调音</small></button>
+  <button class="mtab" data-view="calendar"><span>📅</span><small>日历</small></button>
+</nav>
 
 <div role="status" id="toast" hidden></div>
 </body>

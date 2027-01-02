@@ -39,6 +39,9 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     private fun importedDir() = File(host.noBackupFilesDir, "library").apply { mkdirs() }
     private val defaultSyncUrl: String = runCatching { asset("library/sync_default.txt").trim() }.getOrDefault("")
     private var initialCloudSyncDone = false
+    private var initialUpdateChecked = false
+    private var availableUpdate: AppUpdater.ReleaseInfo? = null
+    private var pendingUpdateInstall = false
     private var syncingCloud = false
     private var taskActive = false
     private var taskPct = 0
@@ -165,6 +168,14 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             initialCloudSyncDone = true
             triggerCloudSync(silent = true)
         }
+        if (!initialUpdateChecked) {
+            initialUpdateChecked = true
+            checkAppUpdate(silent = true)
+        }
+        if (pendingUpdateInstall && AppUpdater.canInstallPackages(host)) {
+            pendingUpdateInstall = false
+            runCatching { AppUpdater.launchInstaller(host) }
+        }
     }
 
     fun pause() {
@@ -231,18 +242,102 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
     }
 
     private fun extraSettingsDialog() {
+        val updLabel = availableUpdate?.let {
+            if (it.isNewer) "⬆️ 立即升级到 v${it.version}（有新版本）" else "🔄 检查应用更新 (当前 v${AppUpdater.CURRENT_VERSION})"
+        } ?: "🔄 检查应用更新 (当前 v${AppUpdater.CURRENT_VERSION})"
         val items = arrayOf(
+            updLabel,
             "☁️ 个人云同步账户（电脑 ⇄ 手机互通）",
             "📡 配置电脑高精度引擎（本机离线 vs 连电脑区别）",
-            "开源许可与版本信息 (v3.0.0)"
+            "开源许可与版本信息 (v${AppUpdater.CURRENT_VERSION})"
         )
-        AlertDialog.Builder(host).setTitle("弦音 3.0 设置").setItems(items) { _, i ->
+        AlertDialog.Builder(host).setTitle("弦音 ${AppUpdater.CURRENT_VERSION} 设置").setItems(items) { _, i ->
             when (i) {
-                0 -> showCloudSyncDialog()
-                1 -> showEngineCompareDialog()
+                0 -> {
+                    val u = availableUpdate
+                    if (u != null && u.isNewer) showUpdateDialog(u) else checkAppUpdate(silent = false)
+                }
+                1 -> showCloudSyncDialog()
+                2 -> showEngineCompareDialog()
                 else -> showLicenses()
             }
         }.show()
+    }
+
+    private fun checkAppUpdate(silent: Boolean) {
+        if (!silent) message("正在检查是否有新版本…")
+        io.execute {
+            val res = runCatching { AppUpdater.checkLatest() }
+            post {
+                if (closed) return@post
+                val info = res.getOrNull()
+                if (info != null) {
+                    availableUpdate = info
+                    if (info.isNewer) {
+                        show()
+                        if (!silent) showUpdateDialog(info)
+                    } else if (!silent) {
+                        AlertDialog.Builder(host)
+                            .setTitle("✅ 当前已是最新版本")
+                            .setMessage("当前版本：v${AppUpdater.CURRENT_VERSION}\n最新版本：v${info.version}")
+                            .setPositiveButton("知道了", null)
+                            .show()
+                    }
+                } else if (!silent) {
+                    message("检查更新失败：${res.exceptionOrNull()?.message ?: "请检查网络"}")
+                }
+            }
+        }
+    }
+
+    private fun showUpdateDialog(info: AppUpdater.ReleaseInfo) {
+        val msg = buildString {
+            append("当前版本：v${AppUpdater.CURRENT_VERSION} → 最新版：v${info.version}\n\n")
+            append(info.notes)
+            append("\n\n更新将保留您的全部曲谱与练习日历记录。")
+        }
+        AlertDialog.Builder(host)
+            .setTitle("✨ 发现新版本 v${info.version}")
+            .setMessage(msg)
+            .setNegativeButton("稍后再说", null)
+            .setPositiveButton("⬇ 立即下载更新") { _, _ -> startApkUpdateDownload(info) }
+            .show()
+    }
+
+    private fun startApkUpdateDownload(info: AppUpdater.ReleaseInfo) {
+        if (info.apkUrl.isBlank()) {
+            runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.htmlUrl))) }
+            return
+        }
+        val destFile = File(File(host.cacheDir, "updates"), "update.apk")
+        updateTaskProgress(4, "正在下载新版弦音 v${info.version}…", "连接官方 Release")
+        io.execute {
+            val res = runCatching {
+                AppUpdater.downloadApk(info.apkUrl, destFile) { pct, detail ->
+                    updateTaskProgress(pct, "正在下载新版 v${info.version}…", detail)
+                }
+            }
+            hideTaskProgress()
+            post {
+                if (closed) return@post
+                if (res.isSuccess) {
+                    if (AppUpdater.canInstallPackages(host)) {
+                        runCatching { AppUpdater.launchInstaller(host) }
+                            .onFailure { message("无法启动安装器：${it.message}") }
+                    } else {
+                        pendingUpdateInstall = true
+                        AlertDialog.Builder(host)
+                            .setTitle("开启应用内安装权限")
+                            .setMessage("新版安装包已下载完毕。首次在应用内直接更新需要您打开一次「允许来自此来源的应用」开关，返回后将自动继续覆盖安装。")
+                            .setNegativeButton("取消") { _, _ -> pendingUpdateInstall = false }
+                            .setPositiveButton("去开启") { _, _ -> AppUpdater.openInstallPermissionSettings(host) }
+                            .show()
+                    }
+                } else {
+                    message("下载更新失败：${res.exceptionOrNull()?.message ?: "请检查网络"}")
+                }
+            }
+        }
     }
 
     private fun showEngineCompareDialog() {
@@ -1300,6 +1395,16 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             )
             statusCard.put(topLine)
             body.put(statusCard)
+
+            val upd = availableUpdate
+            if (upd != null && upd.isNewer) {
+                body.put(
+                    host.action("✨ 发现新版本 v${upd.version} · 点此一键下载更新 →", AmberSoft, Amber, 13, AmberBorder, 12) {
+                        if (!saving && !recording) showUpdateDialog(upd)
+                    },
+                    top = 7, h = 40
+                )
+            }
 
             val qaRow = host.stack(true)
             qaRow.cell(

@@ -162,8 +162,16 @@
 
     onEnterView() {
       this.drawDial();
+      const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent || "") ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
       if (!this.live && !this.userPaused) {
-        this.startTuner(true);
+        if (isIos) {
+          // iOS Safari requires direct user tap on dial to unlock microphone/audio cleanly
+          this.syncUI();
+          this.drawDial();
+        } else {
+          this.startTuner(true);
+        }
       }
     }
 
@@ -470,18 +478,18 @@
 
       const labelOf = (k) => (this.displayMode === "solfege" ? Practice.solfegeName(k) : Practice.noteName(k));
 
-      // Header frequency line
+      // Header frequency line (placed cleanly below top overlay pills across both desktop & iPhone)
       c.textAlign = "center";
       c.fillStyle = inZone ? "#86efac" : "#79b8ff";
       c.font = '600 19px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
       if (reading) {
-        c.fillText(`${labelOf(reading.key)}: ${reading.freq.toFixed(1)} Hz`, W / 2, 60);
+        c.fillText(`${labelOf(reading.key)}: ${reading.freq.toFixed(1)} Hz`, W / 2, 82);
       } else if (key != null) {
         c.fillStyle = "#94acc4";
-        c.fillText(`目标 ${labelOf(key)}: ${Practice.midiToHz(key, this.a4).toFixed(1)} Hz`, W / 2, 60);
+        c.fillText(`目标 ${labelOf(key)}: ${Practice.midiToHz(key, this.a4).toFixed(1)} Hz`, W / 2, 82);
       } else {
         c.fillStyle = "#8ca2b8";
-        c.fillText(this.live ? "请拉响琴弦…" : "点击表盘开启监听", W / 2, 60);
+        c.fillText(this.live ? "请拉响琴弦…" : "轻触表盘开启麦克风监听", W / 2, 82);
       }
 
       // Precision semicircular gauge
