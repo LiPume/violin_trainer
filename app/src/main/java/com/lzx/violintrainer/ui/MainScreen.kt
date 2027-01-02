@@ -464,29 +464,15 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSingleLine = true
         }
-        val hasPresetServer = cfg.serverUrl.isNotBlank()
-        val urlInput = EditText(host).apply {
-            hint = "同步服务器地址 (https://.../violin-api)"
-            setText(cfg.serverUrl)
-            isSingleLine = true
-            visibility = if (hasPresetServer) GONE else VISIBLE
-        }
         box.put(accInput, top = 8)
         box.put(pwdInput, top = 6)
-        if (hasPresetServer) {
-            box.put(host.label("⚙ 更改自定义服务器", 12, Muted).apply {
-                gravity = Gravity.START
-                setOnClickListener { urlInput.visibility = if (urlInput.visibility == GONE) VISIBLE else GONE }
-            }, top = 8)
-        }
-        box.put(urlInput, top = 6)
 
         fun doAuth(isRegister: Boolean) {
-            val sUrl = urlInput.text.toString().trim()
+            val sUrl = cfg.serverUrl.ifBlank { CloudSync.DEFAULT_SERVER_URL }
             val acc = accInput.text.toString().trim()
             val pwd = pwdInput.text.toString()
-            if (sUrl.isEmpty() || acc.isEmpty() || pwd.isEmpty()) {
-                message("请填写服务器地址、账号和密码")
+            if (acc.isEmpty() || pwd.isEmpty()) {
+                message("请填写账号和密码")
                 return
             }
             message(if (isRegister) "正在注册账号…" else "正在登录云同步…")
@@ -782,23 +768,6 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
             form.put(confirmInput, top = 6)
         }
 
-        val urlInput = EditText(host).apply {
-            hint = "https://你的服务器/violin-api"
-            setText(cfg.serverUrl)
-            isSingleLine = true
-            background = host.panel(CardSoft, 11, Stroke)
-            pad(12, 9)
-            visibility = if (authServerExpanded) VISIBLE else GONE
-        }
-        form.put(host.label("⚙ 高级：自定义同步服务器", 12, Muted).apply {
-            gravity = Gravity.START
-            setOnClickListener {
-                authServerExpanded = !authServerExpanded
-                urlInput.visibility = if (authServerExpanded) VISIBLE else GONE
-            }
-        }, top = 10)
-        form.put(urlInput, top = 6)
-
         if (authErrorText.isNotBlank()) {
             form.put(host.label(authErrorText, 13, Red).apply {
                 gravity = Gravity.START
@@ -815,7 +784,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                 if (authBusy) return@action
                 val acc = accInput.text.toString().trim()
                 val pwd = pwdInput.text.toString()
-                val sUrl = urlInput.text.toString().trim().ifBlank { cfg.serverUrl }
+                val sUrl = cfg.serverUrl.ifBlank { CloudSync.DEFAULT_SERVER_URL }
                 authAccountDraft = acc
                 if (acc.isEmpty()) { authErrorText = "请输入账号（手机号或用户名）"; show(); return@action }
                 if (authRegistering) {
@@ -823,11 +792,6 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
                     if (pwd != (confirmInput?.text?.toString() ?: "")) { authErrorText = "两次输入的密码不一致"; show(); return@action }
                 } else if (pwd.isEmpty()) {
                     authErrorText = "请输入密码"; show(); return@action
-                }
-                if (sUrl.isEmpty()) {
-                    authServerExpanded = true
-                    authErrorText = "请先填写同步服务器地址，或点下方「暂不登录，离线使用」"
-                    show(); return@action
                 }
                 authBusy = true; authErrorText = ""; show()
                 io.execute {
@@ -884,7 +848,7 @@ class MainScreen(private val host: Activity) : LinearLayout(host) {
         }
         form.put(host.label(connTxt, 12, connColor, true).apply {
             gravity = Gravity.START
-            setOnClickListener { probeAuthServerHealth(urlInput.text.toString().trim().ifBlank { cfg.serverUrl }) }
+            setOnClickListener { probeAuthServerHealth(cfg.serverUrl.ifBlank { CloudSync.DEFAULT_SERVER_URL }) }
         }, top = 12)
 
         outerCard.put(form)

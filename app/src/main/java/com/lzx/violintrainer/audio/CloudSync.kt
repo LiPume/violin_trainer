@@ -48,9 +48,11 @@ object CloudSync {
         val error: String = ""
     )
 
-    fun loadConfig(prefs: SharedPreferences, defaultUrl: String = ""): Config {
+    const val DEFAULT_SERVER_URL = "https://8.217.211.34/violin-api"
+
+    fun loadConfig(prefs: SharedPreferences, defaultUrl: String = DEFAULT_SERVER_URL): Config {
         return Config(
-            serverUrl = (prefs.getString("sync_server", "") ?: "").ifBlank { defaultUrl }.trim(),
+            serverUrl = (prefs.getString("sync_server", "") ?: "").ifBlank { defaultUrl.ifBlank { DEFAULT_SERVER_URL } }.trim(),
             account = (prefs.getString("sync_account", "") ?: "").trim(),
             token = (prefs.getString("sync_token", "") ?: "").trim(),
             lastSync = prefs.getLong("sync_last_ts", 0L),

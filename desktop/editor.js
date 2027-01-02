@@ -1756,12 +1756,6 @@ function openSyncModal() {
   $("syncLoggedInPane").hidden = !loggedIn;
   setSyncFormMessage("");
   if (!loggedIn) {
-    const effectiveUrl = cfg.serverUrl || window.__DEFAULT_SYNC_URL || "";
-    if ($("syncServerInput") && !$("syncServerInput").value) {
-      $("syncServerInput").value = effectiveUrl;
-    }
-    // Personal edition already has a default server: keep it hidden cleanly; public edition expands only if empty
-    if ($("syncAdvBox")) $("syncAdvBox").open = !effectiveUrl;
     if ($("syncAccountInput") && cfg.account) {
       $("syncAccountInput").value = cfg.account;
     }
@@ -1789,14 +1783,9 @@ $("syncCloseBtn2")?.addEventListener("click", () => $("syncModal")?.close());
 
 $("syncLoginForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const serverUrl = ($("syncServerInput")?.value || window.__DEFAULT_SYNC_URL || "").trim();
+  const serverUrl = (window.CloudSync?.getConfig().serverUrl || window.__DEFAULT_SYNC_URL || "https://8.217.211.34/violin-api").trim();
   const account = ($("syncAccountInput")?.value || "").trim();
   const password = $("syncPasswordInput")?.value || "";
-  if (!serverUrl) {
-    if ($("syncAdvBox")) $("syncAdvBox").open = true;
-    setSyncFormMessage("请先在「自定义同步服务器」填写你的同步服务地址", false);
-    return;
-  }
   const btn = $("syncSubmitBtn");
   btn.disabled = true;
   setSyncFormMessage("正在连接云同步服务器…", true);
@@ -1875,14 +1864,8 @@ async function probeGateServer() {
   const dot = $("gateConnDot");
   const txt = $("gateConnText");
   const retry = $("gateRetryBtn");
-  const url = ($("gateServer")?.value || window.CloudSync?.getConfig().serverUrl || window.__DEFAULT_SYNC_URL || "").trim();
+  const url = (window.CloudSync?.getConfig().serverUrl || window.__DEFAULT_SYNC_URL || "https://8.217.211.34/violin-api").trim();
   if (!dot || !txt) return;
-  if (!url) {
-    dot.className = "auth-conn-dot offline";
-    txt.textContent = "离线模式就绪（如需多端云同步可点上方「自定义同步服务器」）";
-    if (retry) retry.hidden = true;
-    return;
-  }
   dot.className = "auth-conn-dot";
   txt.textContent = "正在连接云同步服务…";
   if (retry) retry.hidden = true;
@@ -1893,7 +1876,7 @@ async function probeGateServer() {
     if (retry) retry.hidden = true;
   } else {
     dot.className = "auth-conn-dot offline";
-    txt.textContent = "云同步后端暂未连接（可先点上方离线使用）";
+    txt.textContent = "云同步后端暂未启动（可先点上方离线使用）";
     if (retry) retry.hidden = false;
   }
 }
@@ -1903,9 +1886,6 @@ function showAuthGate(registerDefault = false) {
   const frame = $("appFrame");
   if (!gate || !frame) return;
   const cfg = window.CloudSync?.getConfig() || {};
-  const effectiveUrl = cfg.serverUrl || window.__DEFAULT_SYNC_URL || "";
-  if ($("gateServer")) $("gateServer").value = effectiveUrl;
-  if ($("gateAdvBox")) $("gateAdvBox").open = false;
   if ($("gateAccount") && cfg.account) $("gateAccount").value = cfg.account;
   setGateMode(registerDefault);
   frame.hidden = true;
@@ -1951,7 +1931,7 @@ $("gateSkipBtn")?.addEventListener("click", () => {
 
 $("gateAuthForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const serverUrl = ($("gateServer")?.value || window.CloudSync?.getConfig().serverUrl || window.__DEFAULT_SYNC_URL || "").trim();
+  const serverUrl = (window.CloudSync?.getConfig().serverUrl || window.__DEFAULT_SYNC_URL || "https://8.217.211.34/violin-api").trim();
   const account = ($("gateAccount")?.value || "").trim();
   const password = $("gatePassword")?.value || "";
   const confirmPwd = $("gateConfirm")?.value || "";
@@ -1969,11 +1949,6 @@ $("gateAuthForm")?.addEventListener("submit", async (e) => {
       setGateMessage("两次输入的密码不一致");
       return;
     }
-  }
-  if (!serverUrl) {
-    if ($("gateAdvBox")) $("gateAdvBox").open = true;
-    setGateMessage("请先在下方「自定义同步服务器」填入同步服务地址，或点击「暂不登录，离线使用」");
-    return;
   }
 
   const btn = $("gateSubmitBtn");

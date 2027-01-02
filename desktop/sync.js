@@ -5,19 +5,20 @@
   "use strict";
 
   const STORE_KEY = "xy.cloudSync.v1";
+  const DEFAULT_SERVER_URL = "https://8.217.211.34/violin-api";
 
   function loadCfg() {
     try {
       const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
       return {
-        serverUrl: saved.serverUrl || window.__DEFAULT_SYNC_URL || "",
+        serverUrl: saved.serverUrl || window.__DEFAULT_SYNC_URL || DEFAULT_SERVER_URL,
         account: saved.account || "",
         token: saved.token || "",
         lastSync: Number(saved.lastSync || 0),
         lastSyncLabel: saved.lastSyncLabel || "",
       };
     } catch {
-      return { serverUrl: window.__DEFAULT_SYNC_URL || "", account: "", token: "", lastSync: 0, lastSyncLabel: "" };
+      return { serverUrl: window.__DEFAULT_SYNC_URL || DEFAULT_SERVER_URL, account: "", token: "", lastSync: 0, lastSyncLabel: "" };
     }
   }
 
