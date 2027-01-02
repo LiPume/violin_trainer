@@ -1261,3 +1261,102 @@ kbd { display: inline-block; padding: 2px 7px; border-radius: 6px; background: #
 
   #toast { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
 }
+.phone-settings { display:none }
+.dial-tol-btn { border:0 }
+.mtab svg { width:23px; height:23px; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round }
+
+/* Keep the tuner usable with Chrome's address bar and in standalone mode. */
+@media (max-width:768px) {
+  .app-frame { min-height:100dvh }
+  .topbar-right { min-width:0;gap:6px }
+  .brand-text span { display:none }
+  .sync-nav-btn,.update-nav-btn { min-height:36px;min-width:0;white-space:nowrap }
+  #syncNavLabel { overflow:hidden;text-overflow:ellipsis;max-width:26vw }
+  .mobile-tab-bar { grid-template-columns:repeat(5,minmax(0,1fr));padding:5px 6px calc(5px + env(safe-area-inset-bottom)); }
+  .mtab { min-height:50px; touch-action:manipulation }
+  .mtab small { font-size:13px }
+  .mtab.active { background:transparent;color:#165ccc }
+  .mtab.active svg { stroke-width:2.35 }
+  .auth-gate { padding: max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom)) }
+  .auth-instrument { min-height:0;padding:16px 22px }
+  .auth-inst-head,.auth-inst-foot p,.auth-lead,.auth-sep,#gateSwitchModeLink { display:none }
+  .auth-panel { min-width:0;padding:18px }
+  .auth-panel h1 { font-size:21px;margin-bottom:13px }
+  .auth-input { font-size:16px }
+  #gateSkipBtn { width:100%;font-size:15px;min-height:42px;color:var(--accent) }
+  #view-tuner { padding:10px 10px calc(72px + env(safe-area-inset-bottom)); }
+  .tuner-layout { display:block;max-width:520px;margin:auto }
+  .tuner-card { padding:0;border:none;box-shadow:none;gap:10px;background:transparent }
+  .tuner-layout .metro-card,.metro-only .tuner-card,.tuner-tip-box,.tuner-quickbar .display-mode-toggle,.dial-a4 { display:none }
+  .metro-only .metro-card { display:flex;gap:20px;padding:16px }
+  .metro-display { padding:36px 14px }
+  .bpm-big { font-size:68px;margin:26px auto }
+  .beat-dot { width:18px;height:18px }
+  .step-btn,.meter-pills button,.metro-actions .btn { min-height:46px;font-size:16px;padding:0 4px }
+  .step-btn { min-width:42px;font-size:24px }
+  .bpm-slider-row input { min-width:0 }
+  .tuner-quickbar { display:grid;grid-template-columns:1fr .63fr .96fr 1.3fr;gap:6px }
+  .tuner-quickbar button,.str-btn { height:44px;padding:0 2px;font-size:15px;border-radius:12px;white-space:nowrap }
+  .q-fork,.str-btn { background:#fff }
+  .dial-shell { border-radius:21px;box-shadow:0 6px 14px #12253918;touch-action:manipulation }
+  #tunerCanvas { background:#162738 }
+  .dial-overlay-top { top:8px;left:12px;right:12px }
+  .dial-live-pill,.dial-tol-btn { font-size:13px;line-height:20px;padding:5px 10px }
+  .dial-tol-btn { position:relative }
+  .dial-tol-btn::after { position:absolute;content:"";inset:-7px }
+  .string-bar { grid-template-columns:1.48fr 1.17fr repeat(4,1fr);gap:5px }
+  .str-btn { font-weight:650 }
+  .phone-settings { display:flex;align-items:center;justify-content:space-between;gap:6px }
+  .phone-settings .inline-pill { background:white;min-height:44px;font-size:14px;border-radius:12px }
+  .phone-settings input { font-size:17px;width:50px }
+  .phone-settings .dm-btn { font-size:14px;min-height:38px;padding:4px 16px }
+  .dash-hero { display:flex;flex-direction:column;gap:10px;margin-bottom:10px }
+  .radar-top-row { flex-wrap:wrap;gap:5px }
+  .radar-hint,.rkpi small,.qa-stack,.qa-pill,.stat-sub,.empty-icon { display:none }
+  .radar-top-row:has(#useAiOmr[hidden]) { display:none }
+  .radar-kpis { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .rkpi span { font-size:12px }
+  .rkpi strong { overflow:hidden;text-overflow:ellipsis }
+  .qa-card { flex-direction:row;align-items:center;justify-content:center;gap:6px;min-width:0 }
+  .qa-card strong { font-size:14px;margin:0 }
+  .folder-right,.folder-pills,.lib-subhead,.sheet-top-right,.paper-header,.cal-nav,.card-head,.card-foot-row,.memo-actions,.session-top { flex-wrap:wrap;gap:6px;max-width:100% }
+  .folder-right { width:100% }
+  .search-input { flex:1;min-width:115px }
+  .empty-card { padding:20px 12px }
+  .empty-card h2 { font-size:18px }
+  .empty-card p { margin-bottom:12px }
+  .sheet-bar,.cal-detail,.cal-board,.scale-header { padding:12px }
+  .sheet-crumbs,.ctrl-cluster,.sheet-title-wrap,.mini-tabs,.scale-group,.cal-grid,.cal-layout>* { min-width:0;max-width:100% }
+  .mini-tabs,.engraved-sheet { overflow-x:auto }
+  .sheet-title-wrap h1 { max-width:100%;white-space:normal;overflow-wrap:anywhere }
+  .sheet-top-right,.mode-switch,.rec-cluster { width:100% }
+  .mode-btn,.rec-cluster .btn { flex:1 }
+  .zoom-pill { margin-right:auto }
+  .sheet-bar button,.pill,.scale-play-actions button { min-height:40px }
+  .scale-controls-row,.scale-keys-row { gap:10px;flex-direction:column;align-items:stretch }
+  .scale-play-actions { display:grid;grid-template-columns:1fr 1fr;width:100% }
+  #scalePlayAlongBtn { grid-column:1/-1 }
+  .scale-play-actions button { padding:6px;font-size:13px;white-space:normal }
+  .scale-top-row h1 { font-size:18px }
+  .scale-live-you { margin-left:0 }
+  .cal-stats-grid { gap:8px }
+  .cal-layout { grid-template-columns:minmax(0,1fr) }
+  .cal-grid { grid-template-columns:repeat(7,minmax(0,1fr));gap:3px }
+  .cal-cell { min-width:0;min-height:42px;padding:2px 0 }
+  .cal-day-badge { max-width:100%;white-space:nowrap;overflow:hidden }
+  .cal-nav h2 { font-size:16px }
+  .cal-nav .btn { padding:6px 4px }
+  .session-item,.paper-header { overflow-wrap:anywhere }
+}
+@media (max-width:360px) {
+  .tuner-quickbar button,.str-btn { font-size:13px }
+  .phone-settings .dm-btn { padding:4px 11px }
+  .rkpi span { font-size:11px }
+  .auth-panel { padding:14px }
+}
+@media (max-width:768px) and (max-height:740px) {
+  .tuner-card { gap:6px }
+  .dial-shell { width:min(100%,max(276px,calc((100dvh - 280px - env(safe-area-inset-bottom) - env(safe-area-inset-top)) * .8389)));align-self:center }
+  .dial-overlay-top { top:5px;left:8px;right:8px }
+  .dial-live-pill,.dial-tol-btn { font-size:12px;padding:3px 7px }
+}

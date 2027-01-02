@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://lipume.github.io/violin_trainer/"><strong>📱 iPhone / iPad 直接打开</strong></a>
+  <a href="https://lipume.github.io/violin_trainer/"><strong>📱 Android / iPhone / iPad 直接打开</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="https://github.com/LiPume/violin_trainer/releases/latest"><strong>下载 v3.2.0 安装包</strong></a>
   &nbsp;&middot;&nbsp;
@@ -39,7 +39,11 @@
 
 > 完整图文教程与常见问题排查见 [**《弦音 3.0 快速上手手册》**](docs/QUICKSTART.md)。
 
-### 1. 下载对应设备或直接打开 iPhone / iPad 版
+### 1. 选择网页版或客户端
+
+**网页版 3.2.1** 支持 Android Chrome。打开 [弦音](https://lipume.github.io/violin_trainer/)，从 Chrome 菜单安装到主屏幕。手机底部有调音、节拍、音阶、练琴和日历五个入口。标准音默认 442 Hz，可在表盘下方修改。首次请联网加载，练琴前可断网重开测试缓存。
+
+Android APK 和浏览器分别保存本地录音和设置。使用相同账户同步乐谱与日历后，请检查曲库是否齐全。网页版支持未压缩的 MusicXML，压缩的 MXL 请用 APK 导入。网页版使用浏览器音频接口，APK 在设备支持时优先请求原始音频。
 
 前往 [**GitHub Releases 最新版 (v3.2.0)**](https://github.com/LiPume/violin_trainer/releases/latest) 下载，或直接用苹果设备 Safari 打开在线全屏版（登录后**默认直达调音器**），**后续新版本均支持在应用内直接一键更新，无需再手动重装**：
 

@@ -27,3 +27,18 @@ jobs:
           java-version: "21"
       - name: Run Android Unit Tests
         run: chmod +x gradlew && ./gradlew testDebugUnitTest
+
+  mobile-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.52.0
+      - run: node desktop/mobile-smoke.cjs

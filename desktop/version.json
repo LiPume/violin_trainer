@@ -1,5 +1,5 @@
 {
-  "version": "3.2.0",
+  "version": "3.2.1",
   "releaseUrl": "https://github.com/LiPume/violin_trainer/releases/latest",
-  "notes": "三端新增 Stock-Radar 风格首屏注册/登录门户页，iPhone/iPad 在线版默认直达调音器，支持 30 天免登录跨端云同步曲库"
+  "notes": "网页版更新。手机新增独立节拍页、大表盘和单排选弦，恢复 A4 校准，优化离线重开。"
 }

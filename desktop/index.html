@@ -160,7 +160,7 @@
     </div>
   </div>
 
-  <input type="file" id="files" multiple accept="image/jpeg,image/png,image/webp,.pdf,.musicxml,.xml,.mxl,video/*,audio/*" hidden>
+  <input type="file" id="files" multiple accept="image/jpeg,image/png,image/webp,.pdf,.musicxml,.xml,video/*,audio/*" hidden>
 
   <!-- ==================== VIEW 1: 曲库工作台（Stock-Radar 紧凑多彩总览 + 一眼可见快捷入口） ==================== -->
   <section class="view active" id="view-library">
@@ -207,9 +207,9 @@
         <button type="button" class="qa-card qa-blue" id="import">
           <div class="qa-head">
             <span class="qa-icon">📷</span>
-            <span class="qa-pill">96–100% 准确</span>
+            <span class="qa-pill">图片 / MusicXML</span>
           </div>
-          <strong>扫图 / 导 PDF 乐谱</strong>
+          <strong>导入乐谱</strong>
           <p>支持拍照谱、手写指法谱、PDF 与 MusicXML，自动保留逐行原谱。</p>
         </button>
 
@@ -218,7 +218,7 @@
             <span class="qa-icon">🎬</span>
             <span class="qa-pill">视频贴谱 + 听音</span>
           </div>
-          <strong>抖音 / B 站链接转谱</strong>
+          <strong>链接转谱</strong>
           <p>整段粘贴分享文案或拖入本地视频，有谱直接识图、无谱自动听音扒谱。</p>
         </button>
 
@@ -265,7 +265,7 @@
     <div id="libEmpty" class="empty-card" hidden>
       <div class="empty-icon">📂</div>
       <h2>这个文件夹里还没有乐谱</h2>
-      <p>直接把乐谱照片、PDF、MusicXML 或演奏视频拖入窗口，或从上方快捷入口导入。</p>
+      <p>导入图片或 MusicXML，也可以登录同步已有的乐谱。</p>
       <div class="empty-actions">
         <button class="btn primary lg" id="choose">📷 导入第一首乐谱</button>
         <button class="btn lg" id="goScalesFromEmpty">🪜 去练音阶热身</button>
@@ -522,7 +522,7 @@
     <div class="tuner-layout">
       <div class="card tuner-card">
         <div class="tuner-quickbar">
-          <button class="q-bpm" id="tunerBpmBadge" title="点击左侧节拍器调整">♩ = <span id="tunerBpmVal">96</span></button>
+          <button class="q-bpm" id="tunerBpmBadge" title="调整节拍速度">♩ = <span id="tunerBpmVal">96</span></button>
           <button class="q-play" id="tunerMetroToggle" aria-label="快捷开关节拍器">▶</button>
           <button class="q-fork" id="tunerForkBtn" title="播放当前目标音基准音叉">⑂ <span id="tunerForkLabel">A4</span></button>
           <div class="display-mode-toggle" role="group" aria-label="音名或唱名显示">
@@ -530,7 +530,7 @@
             <button class="dm-btn" data-disp="solfege">唱名 DoReMi</button>
           </div>
           <button class="q-anti" id="tunerAntiBtn" title="排练厅抗干扰：高通滤除低音轰鸣 + 谐波锁定近场小提琴">
-            🛡 <span id="tunerAntiState">关</span>
+            抗干扰 <span id="tunerAntiState">关</span>
           </button>
         </div>
 
@@ -538,9 +538,9 @@
           <div class="dial-overlay-top">
             <span class="dial-a4" id="dialA4Label">A4 = 442Hz</span>
             <span class="dial-live-pill" id="dialLivePill">● 自动监听中</span>
-            <span class="dial-tol-btn" id="dialTolBtn" title="点击切换判准精度">判准 ±10¢</span>
+            <button type="button" class="dial-tol-btn" id="dialTolBtn" title="点击切换判准精度">判准 ±10¢</button>
           </div>
-          <canvas id="tunerCanvas" width="760" height="600"></canvas>
+          <canvas id="tunerCanvas" tabindex="0" role="button" aria-label="开始或暂停调音" width="760" height="600"></canvas>
         </div>
 
         <div class="string-bar" id="tunerModes">
@@ -551,9 +551,16 @@
           <button class="str-btn" data-mode="69">A 弦</button>
           <button class="str-btn" data-mode="76">E 弦</button>
         </div>
+        <div class="phone-settings">
+          <label class="inline-pill">A4 <input id="phoneA4" aria-label="标准音 A4 频率" inputmode="numeric" type="number" min="400" max="480" value="442"> Hz</label>
+          <div class="display-mode-toggle" role="group" aria-label="音名显示">
+            <button class="dm-btn" data-disp="letter">音名</button>
+            <button class="dm-btn" data-disp="solfege">唱名</button>
+          </div>
+        </div>
       </div>
 
-      <div class="card metro-card">
+      <div class="card metro-card" id="metroPanel">
         <div class="card-head">
           <h2>节拍器</h2>
           <span class="muted-text" id="metroStatusTag">待机</span>
@@ -880,12 +887,12 @@
   </div>
 </dialog>
 
-<!-- iPhone / 窄屏底部原生感 4 格导航栏（调音放首位，桌面端自动隐藏） -->
 <nav id="mobileTabBar" class="mobile-tab-bar" aria-label="移动端主导航">
-  <button class="mtab" data-view="tuner"><span>🎯</span><small>调音</small></button>
-  <button class="mtab active" data-view="library"><span>📁</span><small>曲库</small></button>
-  <button class="mtab" data-view="scales"><span>🪜</span><small>音阶</small></button>
-  <button class="mtab" data-view="calendar"><span>📅</span><small>日历</small></button>
+  <button class="mtab" data-view="tuner"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 16a10 10 0 0 1 20 0 M12 16l5-7 M5 19h14 M5 11l1 1 M12 6v2"/></svg><small>调音</small></button>
+  <button class="mtab" data-view="metro"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3h4l6 18H4L10 3Z M12 17l7-12 M15 9l3 2 M7 17h10"/></svg><small>节拍</small></button>
+  <button class="mtab" data-view="scales"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 17V6l12-3v12 M8 9l12-3 M8 17a3 2.5 0 1 1-6 0a3 2.5 0 1 1 6 0 M20 15a3 2.5 0 1 1-6 0a3 2.5 0 1 1 6 0"/></svg><small>音阶</small></button>
+  <button class="mtab" data-view="library"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg><small>练琴</small></button>
+  <button class="mtab" data-view="calendar"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18v15H3z M3 10h18 M8 3v5 M16 3v5 M8 15l3 2 5-4"/></svg><small>日历</small></button>
 </nav>
 
 <div role="status" id="toast" hidden></div>

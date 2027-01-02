@@ -195,13 +195,10 @@
     if (isHttpPwa()) {
       updating = true;
       $("updActionBtn").disabled = true;
-      scope.__onNativeUpdateProgress(60, "正在清理旧缓存并切换至最新版本…", "曲谱与练习日历完整保留", false);
+      scope.__onNativeUpdateProgress(60, "正在切换至最新版本…", "曲谱与练习日历完整保留", false);
       try {
         if (swReg?.waiting) swReg.waiting.postMessage({ type: "SKIP_WAITING" });
-        if ("caches" in scope) {
-          const keys = await caches.keys();
-          await Promise.all(keys.map((k) => caches.delete(k)));
-        }
+        await swReg?.update();
       } catch {}
       setTimeout(() => scope.location.reload(), 350);
       return;

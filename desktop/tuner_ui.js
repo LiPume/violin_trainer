@@ -21,6 +21,7 @@
       this.beats = Number(localStorage.getItem("xy.beats") || 4);
 
       this.audioCtx = null;
+      this.micGeneration = 0;
       this.stream = null;
       this.analyser = null;
       this.rafId = null;
@@ -81,6 +82,10 @@
         globalA4.onchange = () => this.setA4(Number(globalA4.value));
       }
 
+      $("phoneA4").onchange = e => this.setA4(e.target.value === "" ? this.a4 : Number(e.target.value));
+      this.canvas.addEventListener("keydown", e => {
+        if (e.key === " " || e.key === "Enter") { e.preventDefault(); $("dialShell").click(); }
+      });
       $("dialTolBtn")?.addEventListener("click", (e) => {
         e.stopPropagation();
         this.tolerance = this.tolerance === 10 ? 5 : 10;
@@ -186,6 +191,8 @@
 
     syncUI() {
       if ($("globalA4")) $("globalA4").value = this.a4;
+      $("phoneA4").value = this.a4;
+      this.canvas.setAttribute("aria-pressed", String(this.live));
       if ($("dialA4Label")) $("dialA4Label").textContent = `A4 = ${this.a4}Hz`;
       if ($("dialTolBtn")) $("dialTolBtn").textContent = `判准 ±${this.tolerance}¢`;
       if ($("tunerAntiState")) $("tunerAntiState").textContent = this.antiInterference ? "开" : "关";
@@ -193,7 +200,7 @@
 
       const pill = $("dialLivePill");
       if (pill) {
-        pill.textContent = this.live ? "● 自动监听中" : "⏸ 已暂停（点表盘继续）";
+        pill.textContent = this.live ? "● 监听中" : "点击监听";
         pill.classList.toggle("paused", !this.live);
       }
 
@@ -208,7 +215,11 @@
       }
 
       document.querySelectorAll("#tunerModes button").forEach((b) => {
-        b.classList.toggle("active", Number(b.dataset.mode) === this.mode);
+        const key = Number(b.dataset.mode);
+        b.classList.toggle("active", key === this.mode);
+        b.setAttribute("aria-pressed", String(key === this.mode));
+        b.textContent = key === -1 ? "全音域" : key === 0 ? "空弦" :
+          (this.displayMode === "solfege" ? Practice.solfegeName(key) : Practice.noteName(key)).replace(/\d+/g, "");
       });
 
       if ($("tunerBpmVal")) $("tunerBpmVal").textContent = this.bpm;
@@ -314,11 +325,17 @@
 
     async startTuner(silentOnFail = false) {
       if (this.live) return;
+      const generation = ++this.micGeneration;
       try {
         const ctx = this.ensureAudio();
-        this.stream = await navigator.mediaDevices.getUserMedia({
+        const stream = await navigator.mediaDevices.getUserMedia({
           audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
         });
+        if (generation !== this.micGeneration) {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+        this.stream = stream;
         this.analyser = ctx.createAnalyser();
         this.analyser.fftSize = 4096;
         ctx.createMediaStreamSource(this.stream).connect(this.analyser);
@@ -345,12 +362,14 @@
         };
         this.rafId = requestAnimationFrame(loop);
       } catch {
+        if (generation !== this.micGeneration) return;
         if (!silentOnFail && window.toast) window.toast("点击表盘授权麦克风即可开始调音");
         this.stopTuner();
       }
     }
 
     stopTuner() {
+      ++this.micGeneration;
       this.live = false;
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -452,7 +471,9 @@
       const c = this.ctx2d;
       if (!c) return;
       const W = 760;
-      const H = 600;
+      const phone = window.matchMedia("(max-width: 768px)").matches;
+      const H = phone ? 906 : 600;
+      if (this.canvas.height !== H) this.canvas.height = H;
       c.clearRect(0, 0, W, H);
 
       const reading = this.currentReading;
@@ -460,6 +481,7 @@
       const cents = reading ? reading.cents : null;
       const inZone = cents != null && Math.abs(cents) <= this.tolerance;
 
+      if (phone) return this.drawPhone(c, key, cents, inZone);
       // 1. Upper charcoal gauge panel
       c.fillStyle = "#26303a";
       c.fillRect(0, 0, W, 304);
@@ -664,6 +686,61 @@
         const x = gLeft + i * barW;
         c.fillRect(x + 1, wTop + (wH - amp) / 2, Math.max(2, barW - 3), amp);
       }
+    }
+
+drawPhone(c, key, cents, inZone) {
+      const label = key == null ? "—" :
+        (this.displayMode === "solfege" ? Practice.solfegeName(key) : Practice.noteName(key));
+      const color = cents == null ? "#e5edf6" : inZone ? "#79f497" : cents < 0 ? "#7ecaff" : "#ff9386";
+      const text = (str, x, y, size, fill, weight=600) => {
+        c.font = weight+" "+size+"px -apple-system, sans-serif";
+        c.fillStyle = fill;
+        c.fillText(str, x, y);
+      };
+      c.save();
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      c.fillStyle = "#162738";
+      c.fillRect(0,0,760,906);
+      const cx=380,cy=428,angle=v=>v*Math.PI/144-Math.PI/2;
+      const arc=(a,b,r,w,ink)=>{
+        c.strokeStyle=ink;c.lineWidth=w;c.beginPath();c.arc(cx,cy,r,angle(a),angle(b));c.stroke();
+      };
+      arc(-50,50,278,7,"#40586b");
+      arc(-this.tolerance,this.tolerance,278,8,"#71e5ad");
+      for(let v=-50;v<=50;v+=2){
+        const big=v%10===0, x=Math.cos(angle(v)),y=Math.sin(angle(v));
+        c.strokeStyle=Math.abs(v)<=this.tolerance?"#70ebb0":big?"#e1ebf5":"#7690a6";
+        c.lineWidth=big?4:2;
+        c.beginPath();c.moveTo(cx+x*264,cy+y*264);
+        c.lineTo(cx+x*(big?231:249),cy+y*(big?231:249));c.stroke();
+        if(big)text((v>0?"+":"")+v,cx+310*x,cy+310*y,25,v===0?"#71e5ad":"#cad8e4");
+      }
+      if(cents!=null){
+        const a=angle(Math.max(-50,Math.min(50,cents)));
+        c.lineWidth=7;c.strokeStyle=color;c.lineCap="round";
+        c.beginPath();c.moveTo(cx,cy);c.lineTo(cx+274*Math.cos(a),cy+274*Math.sin(a));c.stroke();
+      }
+      c.fillStyle=color;c.beginPath();c.arc(cx,cy,11,0,Math.PI*2);c.fill();
+      const hz=this.currentReading?.freq ?? (key==null?null:Practice.midiToHz(key,this.a4));
+      text(hz==null?"— Hz":hz.toFixed(1)+" Hz",155,399,32,"#c2d1df");
+      text(cents==null?"— ¢":(cents>0?"+":"")+cents+" ¢",605,399,38,color,700);
+      c.fillStyle=inZone?"#154539":"#20384c";c.fillRect(0,462,760,266);
+      text(label,cx,561,label.length>3?121:158,color,750);
+      const status=!this.live?"轻触表盘开启监听":this.isNoisy?"干扰较强":cents==null?"请拉响琴弦":inZone?"音准准确":cents<0?"偏低 ↑":"偏高 ↓";
+      text(status,cx,682,33,this.isNoisy?"#ffd38a":color);
+      c.fillStyle="#102031";c.fillRect(0,728,760,178);
+      c.fillStyle="#193b3b";c.fillRect(0,816-this.tolerance*1.5,760,this.tolerance*3);
+      c.fillStyle="#508477";c.fillRect(0,815,760,2);
+      c.beginPath();c.lineWidth=4;c.strokeStyle="#dae8f5";
+      let linked=false;
+      this.trace.forEach((pt,i)=>{
+        if(!pt){linked=false;return}
+        const x=757-(this.trace.length-1-i)*5.4,y=816-1.5*Math.max(-50,Math.min(50,pt.cents));
+        if(linked)c.lineTo(x,y);else c.moveTo(x,y);
+        linked=true;
+      });
+      c.stroke();c.restore();
     }
 
     roundRect(ctx, x, y, w, h, r) {

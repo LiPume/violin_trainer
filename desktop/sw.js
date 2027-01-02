@@ -1,5 +1,5 @@
 /* Violin Trainer 3.1 PWA Service Worker — Offline-capable with instant hot-update on new deployments. */
-const CACHE_NAME = "xianyin-pwa-v3.2.0";
+const CACHE_NAME = "xianyin-pwa-v3.2.1";
 const PRECACHE = [
   "./",
   "./index.html",
@@ -25,7 +25,7 @@ const PRECACHE = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE).catch(() => {})).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE.map(path => new Request(path, {cache: "reload"})))).then(() => self.skipWaiting())
   );
 });
 
@@ -33,7 +33,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("xianyin-pwa-") && k !== CACHE_NAME).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

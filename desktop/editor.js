@@ -168,7 +168,9 @@ options("edMeter", Score.METERS.map((m) => [m, m]));
 options("edLength", Score.lengths);
 
 // ==================== Top-level View Navigation ====================
+const phoneLayout = window.matchMedia("(max-width: 768px)");
 function switchView(name) {
+  if (name === "metro" && !phoneLayout.matches) name = "tuner";
   if (window.PracticeStudio && activeView === "sheet" && name !== "sheet") {
     if (window.PracticeStudio.isRecording?.()) {
       toast("正在录音中，请先暂停或完成录音");
@@ -176,22 +178,25 @@ function switchView(name) {
     }
     window.PracticeStudio.stopActiveAudio?.();
   }
-  if (window.tunerApp && activeView === "tuner" && name !== "tuner") {
-    window.tunerApp.stopTuner();
-    window.tunerApp.stopMetronome();
+  if (window.tunerApp && (activeView === "tuner" || activeView === "metro")) {
+    if (name !== "tuner") window.tunerApp.stopTuner();
+    if (name !== "tuner" && name !== "metro") window.tunerApp.stopMetronome();
   }
   if (window.scaleApp && activeView === "scales" && name !== "scales") {
     window.scaleApp.stopAll();
   }
 
+  if (phoneLayout.matches && activeView !== name) window.scrollTo(0, 0);
   activeView = name;
+  $("view-tuner").classList.toggle("metro-only", name === "metro");
   document.querySelectorAll(".seg-tab, .mtab").forEach((tab) => {
     const on = tab.dataset.view === (name === "sheet" ? "library" : name);
     tab.classList.toggle("active", on);
+    if (tab.classList.contains("mtab")) tab.setAttribute("aria-current", on ? "page" : "false");
     if (tab.hasAttribute("aria-selected")) tab.setAttribute("aria-selected", on ? "true" : "false");
   });
   document.querySelectorAll(".view").forEach((v) => {
-    v.classList.toggle("active", v.id === "view-" + name);
+    v.classList.toggle("active", v.id === "view-" + (name === "metro" ? "tuner" : name));
   });
 
   if (name === "library") renderLibraryView();
@@ -201,6 +206,17 @@ function switchView(name) {
   if (name === "calendar") window.PracticeStudio?.renderCalendar?.();
 }
 window.switchView = switchView;
+phoneLayout.addEventListener("change", () => {
+  if (activeView === "metro") switchView("tuner");
+  if (activeView === "tuner") window.tunerApp?.drawDial();
+});
+$("tunerBpmBadge").onclick = () => {
+  if (phoneLayout.matches) switchView("metro");
+  else {
+    $("metroPanel").scrollIntoView({block:"nearest"});
+    $("bpmSlider").focus({preventScroll:true});
+  }
+};
 
 document.querySelectorAll(".seg-tab, .mtab").forEach((tab) => {
   tab.onclick = () => switchView(tab.dataset.view);
@@ -1083,7 +1099,7 @@ function updateOmrBadge() {
     if (isMobileWeb) {
       if ($("useAiOmr")) $("useAiOmr").hidden = true;
       if (badge) { badge.textContent = "移动全屏版"; badge.classList.add("ready"); }
-      if (title) title.textContent = "iPhone / iPad 移动练琴工作台已就绪";
+      if (title) title.textContent = "移动练习已就绪";
       if (dot) dot.classList.remove("warn");
       if (hint) {
         hint.textContent =
